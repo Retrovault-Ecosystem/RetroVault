@@ -1,0 +1,162 @@
+[
+  {
+    "file": "services/libretro_runtime/abi.py",
+    "sha256": "31cf783a6118cb8e20530761705cc0c7ad668e0ac9341fa26be4d6ff114c08ef",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/artifact_staging.py",
+    "sha256": "b2ded9064817c6851080c24d82e2eeb18ca4279d46977edee73827b4c182c007",
+    "verification_manifest_sha256": "32e6780eedec21cbee519e6fc9c845ee98388a75f5c1c80c8d614456dc57cd31"
+  },
+  {
+    "file": "services/libretro_runtime/audio.py",
+    "sha256": "a5349103692bd63e6cb022834860d1ab17de9bac1f18d097dd33366425b5c262",
+    "verification_manifest_sha256": "9353e20ef50279585a7656cfb9e689e80e2dd84137076b756694b3460bc437e2"
+  },
+  {
+    "file": "services/libretro_runtime/core.py",
+    "sha256": "be529818e7e221f0b8dbd466e3beb4c75a5f78969943a7ca200c67df9cf6b7e7",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/core_acquisition.py",
+    "sha256": "61d7cb8866440fb78fdce139c7802c37301e854495aa043069a8b921c642128c",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/core_profiles.py",
+    "sha256": "0cbc8287adb8fa4dce227bf2cd8944fe0c3600eac14f5a211dd03949f6d2ce7b",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/core_selection.py",
+    "sha256": "13a1584d5edc69741b936a5299bd4b2515718317b28114a3d95b887f3da969f8",
+    "verification_manifest_sha256": "32e6780eedec21cbee519e6fc9c845ee98388a75f5c1c80c8d614456dc57cd31"
+  },
+  {
+    "file": "services/libretro_runtime/environment.py",
+    "sha256": "477a96c7f0af66b9b3bbe8bd816b837f86dea8e9b2a94364bb5864a768ce5bf0",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/gameplay_trace.py",
+    "sha256": "27cc96e97fdd2fdfb6a302decc6e715a4eeffbc26b751bee234f9aa69d05ebdd",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/input.py",
+    "sha256": "f09941bd8735f5e817c9bb505bf58a80462f886faf14a30b58411e9f1d7ae777",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/linux_backing_store.py",
+    "sha256": "abfc64c29ffc0a1263a9a94d392da456ca923a87fbf279e595ea1106851004b3",
+    "verification_manifest_sha256": "32e6780eedec21cbee519e6fc9c845ee98388a75f5c1c80c8d614456dc57cd31"
+  },
+  {
+    "file": "services/libretro_runtime/pcm_resample.py",
+    "sha256": "5ccc0afbcfad8239eec611dc5b164fa06cdc6b4a42a2930555dc6989c43b749a",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/profiled_protocol.py",
+    "sha256": "b970eca62d7fbe908951ff4c7eeaba7d094363acb0106cd61f8826ec1c8c5248",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/profiled_request.py",
+    "sha256": "060b403b67594aacc611ba49f0cfda2bcc531ea5099106ab0897a807c8108a1a",
+    "verification_manifest_sha256": "32e6780eedec21cbee519e6fc9c845ee98388a75f5c1c80c8d614456dc57cd31"
+  },
+  {
+    "file": "services/libretro_runtime/protocol.py",
+    "sha256": "0456f5d34239dcaaf72fbab149529e6c38e633a3d82d3c3a27c23bb3f8febc5d",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/save_storage.py",
+    "sha256": "041c45b27e260ecca4a38bd4213d4675d52f8f52bef612ef5e046fb4d940e1d9",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/video.py",
+    "sha256": "5c3029b50c49e2d8cff84ad534a7fd3725443164e471fce472ac62ec4cc3375c",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "services/libretro_runtime/worker.py",
+    "sha256": "78fe06240922368ad8426a1270702ff909e8bc41e1934206453f86d6c14df6b1",
+    "verification_manifest_sha256": "9353e20ef50279585a7656cfb9e689e80e2dd84137076b756694b3460bc437e2"
+  },
+  {
+    "file": "services/libretro_runtime/worker_clock.py",
+    "sha256": "57615f60466acae1050f8cede4e21307384c69aa01d209e9d10fc3e9be5d55f1",
+    "verification_manifest_sha256": "9353e20ef50279585a7656cfb9e689e80e2dd84137076b756694b3460bc437e2"
+  },
+  {
+    "file": "tests/test_d1_artifact_staging.py",
+    "sha256": "fbfc2035a03c8d57a4b0b7d3f13ce257e73600949b65a1885e2459f7603286b9",
+    "verification_manifest_sha256": "32e6780eedec21cbee519e6fc9c845ee98388a75f5c1c80c8d614456dc57cd31"
+  },
+  {
+    "file": "tests/test_d1_core_acquisition.py",
+    "sha256": "b42883c0a162eca5dea1d75702299c491cf23775315f111bb878b449a3a226ce",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_core_persistence.py",
+    "sha256": "8a2d740c292a5456be7160ddf709bf7c1d020534c0aa4640f7c05d9c85b37811",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_core_profiles.py",
+    "sha256": "b6ec2bb88b93b61aab575b046b16c2d1d0f292ab2c010372a0ffb6e9d118fcd8",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_core_selection.py",
+    "sha256": "a8cf8a3849843e684236971303758236e885c589bfe73da2157ef00ca3d90dde",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_direct_save_storage.py",
+    "sha256": "ca2a04929ea7679a1ccf067f6c0c25495c1826ccd301b47cf77e9d24d245d30b",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_gameplay_trace.py",
+    "sha256": "a494d99c713f5fd60dbd21a8d27d8ad1ea132a3cdc927e8c3df5ad0ac789a438",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_geometry.py",
+    "sha256": "e5844628f822cc59dfcee8f809e5822b1c344d918fed203bb22e35bc3d3e730f",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_gx_sram_restore.py",
+    "sha256": "ffc4b8dfbe8e3558f98e5d84f17ab31a4c18e6bf002c4e41b37946d609a56862",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_joypad.py",
+    "sha256": "1ec0a2d80d5764b1887467ded6656d43e9a67a39e9ade2bb75385b7b9d5202f2",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_pcm_resample.py",
+    "sha256": "949240898ad01534ba376caf0baba07b55be6ad1006f9788b621199ade4703f9",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  },
+  {
+    "file": "tests/test_d1_profiled_core_session.py",
+    "sha256": "067d78a2efbf525f7d107bf379c5bd16edca6adcc78c02820fed9a23f6e5b187",
+    "verification_manifest_sha256": "9353e20ef50279585a7656cfb9e689e80e2dd84137076b756694b3460bc437e2"
+  },
+  {
+    "file": "tests/test_d1_video_pixels.py",
+    "sha256": "3f4867d18efecc7fd5eeebe089bac031aa9c8387fa4d347c5a4c51b7ff6a7f77",
+    "verification_manifest_sha256": "c9dd9ac5586b6fc551e08d8a87bbb29c56cd734b67f63c7efee76f8c1676f29d"
+  }
+]
