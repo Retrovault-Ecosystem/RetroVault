@@ -1,0 +1,24 @@
+{
+  "checkout_head": "6439f7a753d456302d0776a0345ac6976c898865",
+  "checkpoint": "2026-12-10",
+  "local_dependency_sha256": {
+    "services/libretro_runtime/__init__.py": "e0bd8f5fc896f233d4d1ef327e797184a2dc7c0e1de28cb905bb0dba4bcbded1",
+    "services/libretro_runtime/core.py": "be529818e7e221f0b8dbd466e3beb4c75a5f78969943a7ca200c67df9cf6b7e7",
+    "services/libretro_runtime/core_acquisition.py": "61d7cb8866440fb78fdce139c7802c37301e854495aa043069a8b921c642128c",
+    "services/libretro_runtime/core_profiles.py": "0cbc8287adb8fa4dce227bf2cd8944fe0c3600eac14f5a211dd03949f6d2ce7b",
+    "services/libretro_runtime/core_selection.py": "13a1584d5edc69741b936a5299bd4b2515718317b28114a3d95b887f3da969f8",
+    "services/libretro_runtime/launch_boundary.py": "98654976166e8d921c7de72a20985aa856c3eb9b98ff951eef4af7dca8819296",
+    "services/libretro_runtime/models.py": "d4aca2cbbabc687decee11a0a7058ae1508575b961e3fa7a09b2a6d957a2a1da",
+    "services/libretro_runtime/profiled_request.py": "060b403b67594aacc611ba49f0cfda2bcc531ea5099106ab0897a807c8108a1a"
+  },
+  "operational_qualification_performed": false,
+  "previous_checkpoint": "800bd640dbcaf7263dffee2a8ae12c217df5bc58",
+  "production_release_authorized": false,
+  "scope": "reviewed SDK source snapshot",
+  "sources": {
+    "services/libretro_runtime/core_catalog.py": "e3303c2fe7fe9afde86a9f9848280d3436dd3b65a16ba42b876909ebe15acc82",
+    "services/libretro_runtime/save_storage.py": "89887f88f97cbaec5ac982daad416910840434776ec7f7b00b7ff53d48210154",
+    "tests/test_d1_core_catalog.py": "f3ee5b78e52617c5901d70c15f36f56537781538ac0889fdb69e9edbc477299d",
+    "tests/test_d1_profiled_save_session.py": "13db480f3a4786e2138c5e843b05a7da6c6b608b574f566b77637346955b737f"
+  }
+}
