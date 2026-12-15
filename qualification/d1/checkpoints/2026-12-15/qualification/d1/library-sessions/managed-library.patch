@@ -1,0 +1,897 @@
+--- a/runtime/sdk/managed_qt.py
++++ b/runtime/sdk/managed_qt.py
+@@ -1,9 +1,4 @@
+-"""Fixed Genesis Plus GX entry for the pinned Genesis 0BSD diagnostic.
+-
+-The startup context describes the one expected request. It carries no grant.
+-The root observer independently verifies this worker and consumes the live
+-one-shot grant before it can send CONFIGURE on the authenticated socket.
+-"""
++"""Authenticated Library cartridge entry. Two connections, one worker."""
+ 
+ from hashlib import sha256
+ import json
+@@ -19,10 +14,8 @@
+ CHANNEL_DIR = '/gate-channel'
+ CONTEXT = CHANNEL_DIR + '/worker-context.json'
+ OBSERVER = CHANNEL_DIR + '/worker.sock'
+-CORE = '/d1/core/genesis_plus_gx_libretro.so'
+-CONTENT = '/d1/content/retrovault-genesis-diag.md'
+ RUNTIME_MANIFEST = '/d1/RUNTIME-SHA256.json'
+-TEMPLATE = SDK + '/GENESIS-PRIVATE-REQUEST.json'
++TEMPLATE = SDK + '/LIBRARY-REQUEST.json'
+ WORKER = SDK + '/services/libretro_runtime/worker.py'
+ CONTEXT_FIELDS = {'version', 'binding_subset', 'profiled_context', 'startup_deadline_ns'}
+ BINDING_FIELDS = {'run_id', 'manifest_sha256', 'runtime_sha256', 'plan_sha256', 'boot_id', 'invocation'}
+@@ -117,16 +110,11 @@
+ 
+ def _verify_plan(context, expected_plan_sha256):
+     from services.libretro_runtime.profiled_plan_context import verify_context
+-    from services.libretro_runtime.gx_diagnostic import GENESIS_PLATFORM, verify_request
+-
+-    template = _read_pinned_file(TEMPLATE, 0, 0o444, 4096)
++    template = _read_pinned_file(TEMPLATE, 0, 0o444, 65536)
+     plan = verify_context(
+         _canonical(context['profiled_context']), template, expected_plan_sha256=expected_plan_sha256,
+         startup_deadline_ns=context['startup_deadline_ns'], now_ns=time.monotonic_ns(),
+     )
+-    if plan.request.platform_id != GENESIS_PLATFORM:
+-        raise ValueError('This managed worker accepts only the Genesis diagnostic')
+-    verify_request(plan.request)
+     binding = context['binding_subset']
+     if plan.request.run_id != binding['run_id'] or plan.runtime_tree_sha256 != binding['runtime_sha256']:
+         raise ValueError('Profiled plan differs from the retained worker binding')
+@@ -134,11 +122,10 @@
+ 
+ 
+ def _verify_runtime(binding, plan):
+-    from services.libretro_runtime.gx_diagnostic import CORE as ARTIFACT, verify_request
+-
+-    fixture = verify_request(plan.request)
+-    for path, size, expected in ((CORE, ARTIFACT.size, ARTIFACT.sha256),
+-                                 (CONTENT, fixture.size, fixture.sha256)):
++    from services.libretro_runtime.profiled_plan_context import read_template
++    template = read_template(_read_pinned_file(TEMPLATE, 0, 0o444, 65536))
++    template.verify_plan(plan)
++    for path, size, expected in template.private_objects():
+         data = _read_pinned_file(path, 0, 0o444, size)
+         if len(data) != size or sha256(data).hexdigest() != expected:
+             raise ValueError('Pinned worker artifact differs: ' + path)
+@@ -146,6 +133,7 @@
+         raise ValueError('Worker runtime manifest differs')
+     if sha256(_read_pinned_file(WORKER, 0, 0o444, 262144)).hexdigest() != plan.worker_source_sha256:
+         raise ValueError('Profiled worker source differs')
++    return template
+ 
+ 
+ class _WorkerChannel:
+@@ -204,10 +192,15 @@
+     context, raw_context = _context()
+     deadline_ns = context['startup_deadline_ns']
+     binding = context['binding_subset']
+-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC) as connection:
++    with (socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC) as connection,
++          socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC) as saves):
+         connection.settimeout(_remaining_seconds(deadline_ns))
+         connection.connect(OBSERVER)
+         _verify_observer_peer(connection)
++        saves.settimeout(_remaining_seconds(deadline_ns))
++        saves.connect(OBSERVER)
++        _verify_observer_peer(saves)
++        saves.setblocking(False)
+ 
+         # Only the frozen, data-only protocol and model modules precede admission.
+         sys.path.insert(0, SDK)
+@@ -216,7 +209,7 @@
+         expected_plan_sha256 = channel.prepare(binding)
+         _remaining_seconds(deadline_ns)
+         plan = _verify_plan(context, expected_plan_sha256)
+-        _verify_runtime(binding, plan)
++        template = _verify_runtime(binding, plan)
+         if _read_pinned_file(CONTEXT, WORKLOAD_ID, 0o440, 4096) != raw_context:
+             raise ValueError('Worker context changed before admission')
+         _remaining_seconds(deadline_ns)
+@@ -226,24 +219,18 @@
+ 
+         # Processing CONFIGURE can reach CDLL. Only the authenticated root
+         # peer can submit that frame after taking the independently enforced grant.
+-        from services.libretro_runtime.gx_gameplay_capture import GameplayCapture
+-        from services.libretro_runtime.gameplay_trace import GameplayTrace
+-        from services.libretro_runtime.worker import run_profiled_worker
+-
+-        capture = GameplayCapture(binding['run_id'])
+-        trace = GameplayTrace(binding['run_id'], capture.retain)
+-        _remaining_seconds(deadline_ns)
++        from services.libretro_runtime.library_trace import Trace
++        from services.libretro_runtime.library_worker import run_admitted_worker
++
++        trace = Trace(plan, connection)
++        _remaining_seconds(deadline_ns)
++        _verify_observer_peer(connection)
++        _verify_observer_peer(saves)
+         try:
+-            result = run_profiled_worker(channel, plan, expected_plan_sha256=expected_plan_sha256,
+-                                         startup_deadline_ns=deadline_ns, gameplay_trace=trace)
+-        except Exception as primary:
+-            try:
+-                capture.publish(output=sys.stdout.buffer, clean_exit=False)
+-            except Exception as retention:
+-                primary.add_note('Gameplay capture publication failed: ' + str(retention))
+-            raise
+-        capture.publish(output=sys.stdout.buffer, clean_exit=result == 0)
+-        return result
++            return run_admitted_worker(channel, saves, plan, template, expected_plan_sha256=expected_plan_sha256,
++                                       startup_deadline_ns=deadline_ns, observations=trace)
++        finally:
++            trace.retain()
+ 
+ 
+ if __name__ == '__main__':
+--- a/snapshot/qualification/d1/managed-deployment/native_stage.py
++++ b/snapshot/qualification/d1/managed-deployment/native_stage.py
+@@ -8,19 +8,19 @@
+ import time
+ 
+ from managed_worker import ROOT, identify, require
+-from services.libretro_runtime.profiled_plan_context import TEMPLATE_PINS, build_plan
++from services.libretro_runtime.profiled_plan_context import build_plan
++from services.libretro_runtime.library_pins import CORE, CONTENT, TEMPLATE_BYTES, TEMPLATE_SHA256
+ 
+-CORE = ('/d1/core/genesis_plus_gx_libretro.so', 12852312,
+-        '2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38')
+-CONTENT = ('/d1/content/retrovault-genesis-diag.md', 65536,
+-           'ea24396afcad165af052c060332ec6bdf0b9cd65aa41c2e3ebe53992580f8ce1')
+ SAVE = Path('/run/retrovault-d1-qualification/save')
+ CHANNEL = SAVE.parent / 'release'
+ ENTRY = 'sdk/managed_qt.py'
+ WORKER = 'sdk/services/libretro_runtime/worker.py'
+-TEMPLATE = '/d1/sdk/GENESIS-PRIVATE-REQUEST.json'
+-TEMPLATE_SHA256 = TEMPLATE_PINS['platform.sega.genesis']
+-FIXED_OBJECTS = (CORE, CONTENT, (TEMPLATE, 3471, TEMPLATE_SHA256))
++TEMPLATE = '/d1/sdk/LIBRARY-REQUEST.json'
++FIXED_OBJECTS = (CORE, CONTENT, (TEMPLATE, TEMPLATE_BYTES, TEMPLATE_SHA256))
++
++
++def refuse_scan_error(error):
++    raise error
+ 
+ 
+ def protected(path, *, directory=False):
+@@ -81,7 +81,7 @@
+     watched = {path[4:] for path, _, _ in FIXED_OBJECTS}
+     watched.update((ENTRY, WORKER, 'lib/ld-linux-x86-64.so.2', 'bin/python3.14'))
+     objects = {}
+-    for current, folders, files in os.walk(ROOT, followlinks=False):
++    for current, folders, files in os.walk(ROOT, followlinks=False, onerror=refuse_scan_error):
+         for folder in folders:
+             protected(Path(current) / folder, directory=True)
+         for file in files:
+@@ -167,7 +167,7 @@
+         evidence = objects.get(path[4:])
+         require(type(evidence) is dict and type(evidence['size']) is int
+                 and evidence['size'] == size and evidence['sha256'] == digest,
+-                f'Exact Genesis fixture backing differs: {path}')
++                f'Selected Library cartridge backing differs: {path}')
+ 
+ 
+ def read_profiled_template(objects):
+@@ -182,7 +182,7 @@
+                 'Held profiled request template backing changed')
+ 
+     check_identity()
+-    raw = read_record(path, 4096)
++    raw = read_record(path, 65536)
+     check_identity()
+     require(sha256(raw).hexdigest() == TEMPLATE_SHA256, 'Held profiled request template digest differs')
+     return raw
+--- a/snapshot/qualification/d1/managed-deployment/launch_authority.py
++++ b/snapshot/qualification/d1/managed-deployment/launch_authority.py
+@@ -27,7 +27,7 @@
+ PERMIT_NAME = 'PERMIT.json'
+ RESERVATION_NAME = 'RESERVED.json'
+ ISSUE_INTENT_NAME = 'GRANT-ISSUE-STARTED.json'
+-PERMIT_SCOPE = 'd1-first-managed-fceumm'
++PERMIT_SCOPE = 'd1-library-single-cartridge-v1'
+ MAX_RECORD_BYTES = 4096
+ MAX_STARTUP_NS = 15_000_000_000
+ 
+--- a/snapshot/qualification/d1/managed-deployment/managed_native.py
++++ b/snapshot/qualification/d1/managed-deployment/managed_native.py
+@@ -16,6 +16,8 @@
+ from native_observer import Seqpacket, check_evidence_receipt, controller_exchange, require
+ from native_stage import CONTENT, CORE, make_plan, read_profiled_template, read_record
+ from private_gameplay_input import FixtureInput
++from library_proof import accept_saves
++from services.libretro_runtime.library_pins import INERT
+ from private_media import PULSE_FRONTEND, expected_endpoints
+ from private_x11 import ViewportObserver
+ from pulse_producer import AttributedMedia
+@@ -50,6 +52,7 @@
+     'native-gameplay-x11.json',
+     'native-gameplay-frame-boundaries.json',
+     'native-exchange.json',
++    'library-sram.bin', 'library-startup.json', 'library-before.json', 'library-after.json',
+ ))
+ 
+ 
+@@ -83,7 +86,9 @@
+         and DIGEST.fullmatch(document['evidence_manifest_sha256']),
+         'Harmless Pulse relay evidence is invalid or incomplete')
+     observer_names = ('managed_native.py', 'native_observer.py', 'native_capture.py',
+-                      'private_media.py', 'pulse_producer.py', 'pulse_relay.py')
++                      'private_media.py', 'pulse_producer.py', 'pulse_relay.py',
++                      'library_proof.py', 'library_profile.py', 'native_terminal.py',
++                      'private_x11.py', 'private_gameplay_input.py', 'native_stage.py')
+     observed = {name: sha256(read_record(Path(__file__).absolute().with_name(name), 65536)).hexdigest()
+                 for name in observer_names}
+     endpoints_policy = {name: endpoints['pulse_policy'][name]
+@@ -97,7 +102,17 @@
+         for name in PULSE_PACKAGE_BINARIES
+     }
+     require(trusted == PULSE_PACKAGE_BINARIES, 'Installed Pulse executable bytes differ from the pinned package')
+-    require(document['observer_sources'] == observed and document['endpoint_config'] == endpoints_policy
++    if INERT:
++        # Rehearse the new observer ONLY against the exact non-loadable
++        # sentinel. The existing independently accepted Pulse relay and
++        # producer must still match their prior source and endpoint pins.
++        require(read_record(STAGE / 'runtime' / CORE[0][4:], 128) == b'D1 no-core Library sentinel\n'
++                and document['observer_sources']['pulse_producer.py'] == observed['pulse_producer.py']
++                and document['observer_sources']['pulse_relay.py'] == observed['pulse_relay.py'],
++                'Inert rehearsal differs from the approved relay or sentinel')
++    else:
++        require(document['observer_sources'] == observed, 'Unqualified Library observer')
++    require(document['endpoint_config'] == endpoints_policy
+             and document['trusted_executables'] == trusted,
+             'Harmless Pulse relay evidence used a different implementation or endpoint policy')
+     return document['evidence_manifest_sha256']
+@@ -283,9 +298,16 @@
+         require(time.monotonic() < startup, 'Worker connection crossed the startup deadline')
+         listener.setblocking(False)
+         connected, _ = listener.accept()
++        binding = self.binding
+         with owned_socket(connected, socket_cleanup, 'accepted worker socket'):
+-            binding = self.binding
+             transport = Seqpacket(connected, watchdog, pidfd)
++            with accept_saves(listener, transport, binding, self.plan, startup, socket_cleanup) as proof:
++                return self.admitted_exchange(connected, watchdog, pidfd, observe_live, startup, whole,
++                                              transport, binding, proof)
++
++    def admitted_exchange(self, connected, watchdog, pidfd, observe_live, startup, whole,
++                          transport, binding, proof):
++            proof.reserve(startup)
+             viewport = ViewportObserver(self.endpoints)
+             media = AttributedMedia(EVIDENCE, connected, watchdog, pidfd, self.endpoint_receipt,
+                                     viewport, binding.worker_pid, deadline=whole, relay=self.relay)
+@@ -330,10 +352,10 @@
+                 media.deadline = deadline
+                 return media
+ 
+-            def observe_gameplay(deadline):
++            def observe_gameplay(deadline, *, quick=False):
+                 require(time.monotonic() < deadline, 'Gameplay observation deadline expired')
+                 _live_guest(self.fields)
+-                observe_live(deadline, pre_configure=False)
++                observe_live(deadline, pre_configure=False, quick=quick)
+                 self._confirm_context()
+                 transport.confirm(binding)
+                 require(time.monotonic() < deadline, 'Live gameplay observation crossed its deadline')
+@@ -344,7 +366,7 @@
+                                     invocation=binding.invocation, worker_pid=binding.worker_pid,
+                                     fixture_sha256=binding.content_sha256, verify_live=observe_gameplay)
+ 
+-            return controller_exchange(transport, binding, self.plan, grant_directory_fd=self.evidence_fd,
++            return controller_exchange(transport, binding, self.plan, proof=proof, grant_directory_fd=self.evidence_fd,
+                 grant_sha256=issued.grant.sha256, observe_binding=observe_current, endpoints=self.endpoints,
+                 verify_endpoints=verify_endpoints, before_configure=self.relay.configure_handoff, make_media=open_media,
+                 relay=self.relay, retain=lambda name, raw: retain(self.evidence_fd, name, raw),
+--- a/snapshot/qualification/d1/managed-deployment/managed_run.py
++++ b/snapshot/qualification/d1/managed-deployment/managed_run.py
+@@ -18,10 +18,12 @@
+ import managed_native
+ import managed_qt
+ import native_stage
+-from native_gameplay_evidence import verify_gameplay_input
++from library_proof import passed_fds
++from library_scheduler import Scheduler
+ from native_observer import ExchangeFailure
+-from native_terminal import verify_native_terminal
++from native_terminal import verify_native_terminal, verify_gameplay_input
+ from qualification.r7.lifetime import Watchdog
++from services.libretro_runtime.library_supervisor import observe_startup
+ from services.libretro_runtime.managed_cgroup import CgroupSampleChanged, open_managed_workload_slice
+ from services.libretro_runtime.workload_credentials import (
+     MAX_STATUS_BYTES, ProductionCredentialPolicy, observe_release_peer,
+@@ -607,6 +609,57 @@
+             time.sleep(remaining(deadline, .005))
+ 
+ 
++def failure_cpu_window(group, binding, last_live, gate_pid, deadline):
++    """Diagnostic only. Never count these samples as a terminal observation."""
++    result = {'last_live': None, 'after_failure': None, 'delta': None, 'unavailable': {}}
++    counters = ('usage_usec', 'nr_periods', 'nr_throttled', 'throttled_usec')
++
++    def snapshot(event, *, allow_empty):
++        require(event.kernel_mount and event.limits_match and event.cpu_period == 100000
++                and all(getattr(event, k) == binding[k] for k in ('control_group', 'device', 'inode')),
++                'Invalid CPU sample binding.')
++        expected = (('.', ()), (WORKLOAD, (gate_pid,)))
++        require((not event.empty and event.populated and event.tasks > 0
++                 and event.processes == (gate_pid,) and event.members == expected)
++                or (allow_empty and event.empty and not event.populated and event.tasks == 0 and not event.processes
++                    and event.members in ((('.', ()),), (('.', ()), (WORKLOAD, ())))),
++                'Invalid CPU sample membership.')
++        values = dict(event.cpu_stat)
++        require(0 < event.sample_started_ns <= event.sample_finished_ns
++                and all(type(values.get(k)) is int and values[k] >= 0 for k in counters),
++                'Incomplete CPU sample.')
++        return {'started_ns': event.sample_started_ns, 'finished_ns': event.sample_finished_ns,
++                'cpu_stat': {k: values[k] for k in counters}}
++
++    if last_live is None:
++        result['unavailable']['last_live'] = 'no verified live sample'
++    else:
++        try:
++            result['last_live'] = snapshot(last_live, allow_empty=False)
++        except Exception as exc:
++            result['unavailable']['last_live'] = type(exc).__name__[:64]
++    try:
++        # One read through the still-pinned handle. No cgroup_sample retry,
++        # no waiting for a stable view and no extension of the run budget.
++        cutoff = min(deadline, monotonic() + .25)
++        require(group.binding == binding, 'Slice changed before failure read.')
++        remaining(cutoff)
++        event = group.observe()
++        remaining(cutoff)
++        require(group.binding == binding, 'Slice changed during failure read.')
++        result['after_failure'] = snapshot(event, allow_empty=True)
++    except Exception as exc:
++        result['unavailable']['after_failure'] = type(exc).__name__[:64]
++    first, last = result['last_live'], result['after_failure']
++    if first and last:
++        delta = {k: last['cpu_stat'][k] - first['cpu_stat'][k] for k in counters}
++        if first['finished_ns'] <= last['started_ns'] and min(delta.values()) >= 0:
++            result['delta'] = delta
++        else:
++            result['unavailable']['delta'] = 'overlap or counter regression'
++    return result
++
++
+ def run(scenario, output, manifest_sha256, controls, controls_sha256):
+     require(os.getresuid() == os.getresgid() == (0, 0, 0) and scenario == 'worker'
+             and re.fullmatch(r'[0-9a-f]{64}', manifest_sha256), 'Invalid D1 fixture authority.')
+@@ -618,6 +671,7 @@
+     began_ns = time.monotonic_ns()
+     startup_ns = began_ns + 15_000_000_000
+     startup, whole = startup_ns / 1e9, (began_ns + 90_000_000_000) / 1e9
++    cleanup_at = whole - 5
+     freeze = {'run': native.fields['run_id'], 'observer_pid': os.getpid(),
+               'manifest_sha256': manifest_sha256, 'startup': startup}
+     report = {'scenario': scenario, 'freeze': freeze, 'primary': None, 'relay_failure': None,
+@@ -631,6 +685,19 @@
+     stop_settlement_started_ns = None
+     stop_settlement_acknowledged = False
+     observations = []
++    last_live = None
++    scheduler = None
++
++    def record_failure_cpu(deadline):
++        if group is None or 'service_leaf' not in report or 'cpu_diagnostics' in report:
++            return
++        # Claim the only attempt before any read, including a late or unstable one.
++        report['cpu_diagnostics'] = {'unavailable': {'window': 'interrupted'}}
++        try:
++            report['cpu_diagnostics'] = failure_cpu_window(group, binding, last_live, gate_pid, deadline)
++        except Exception as error:
++            report['cpu_diagnostics'] = {'unavailable': {'window': type(error).__name__[:64]}}
++
+     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC)
+     try:
+         activation = slice_activation(output.parent / 'slice-identity.json', manifest_sha256)
+@@ -650,7 +717,7 @@
+                 if worker_socket is not None:
+                     worker_socket.close()
+                 # The heartbeat controller inherits no authority descriptors.
+-                for fd in (native.evidence_fd, native.permit_fd, native.release_fd):
++                for fd in (native.evidence_fd, native.permit_fd, native.release_fd, *passed_fds()):
+                     os.close(fd)
+                 freeze['controller_pid'] = os.getpid()
+                 try:
+@@ -718,15 +785,20 @@
+             send(parent, frozen_packet('RELEASE', freeze, invocation))
+             match_packet(receive(parent, startup), 'RELEASED', freeze, invocation)
+             match_packet(receive(watch, startup), 'ARMED', freeze, invocation)
+-            def observe_released_worker(deadline, *, pre_configure=True):
++            def observe_released_worker(deadline, *, pre_configure=True, quick=False):
++                nonlocal last_live
+                 require(not select.select([gatefd, watchfd, pidfd, watch], [], [], 0)[0],
+                         'Pinned process exited or watchdog signaled before live identity verification.')
+-                require(identity(manager('show', WORKLOAD, deadline, properties=fields), WORKLOAD)
+-                        == (gate_pid, invocation)
+-                        and identity(manager('show', WATCHDOG, deadline, properties=fields), WATCHDOG)
+-                        == (watchdog_pid, watch_invocation), 'Workload or watchdog invocation changed.')
++                # Manager invocation checks surround each fully observed button
++                # pair. Keep the pinned pidfds, peer, credentials, namespaces,
++                # cgroup, object identities and mounts on the tight X11 path.
+                 check_peer(watch, watchdog_pid, WATCHDOG_UID, WATCHDOG_UID)
+-                verify_slice_manager(activation, deadline)
++                if not quick or pre_configure:
++                    require(identity(manager('show', WORKLOAD, deadline, properties=fields), WORKLOAD)
++                            == (gate_pid, invocation)
++                            and identity(manager('show', WATCHDOG, deadline, properties=fields), WATCHDOG)
++                            == (watchdog_pid, watch_invocation), 'Workload or watchdog invocation changed.')
++                    verify_slice_manager(activation, deadline)
+                 latest = cgroup_sample(group, deadline)
+                 require(latest.kernel_mount and latest.limits_match and latest.cpu_period == 100000
+                         and latest.processes == (gate_pid,)
+@@ -754,11 +826,15 @@
+                         'Released worker mount or endpoint changed.')
+                 require(not select.select([gatefd, watchfd, pidfd, watch], [], [], 0)[0],
+                         'Pinned process exited or watchdog signaled during live identity verification.')
+-
+-            report['worker'] = native.exchange(worker_socket, watch, gatefd, observe_released_worker, startup, whole,
+-                                               socket_cleanup=report['cleanup'])
++                last_live = latest
++
++            scheduler = Scheduler(freeze, activation['boot_id'], invocation, gate_pid, gatefd)
++            with observe_startup(scheduler.start):
++                report['worker'] = native.exchange(worker_socket, watch, gatefd, observe_released_worker,
++                                                   startup, whole, socket_cleanup=report['cleanup'])
++            scheduler.stop()
+             report['recorder_stderr_observed'] = report['worker']['recorder_stderr_observed']
+-            session = min(whole - 5, monotonic() + 60)
++            session = min(cleanup_at, monotonic() + 60)
+             injection_sent = False
+             watchdog_kill_ns = None
+             while True:
+@@ -909,7 +985,14 @@
+             report['primary'] = f'{type(exc).__name__}: {exc}'
+         if completion_started_ns is not None and not completion_requested:
+             report['cleanup'].append('Watchdog normal completion acknowledgment unavailable.')
++        if report['primary'] is not None:
++            # Before END, asynchronous unit stop or relay close can change the
++            # service membership. Preserve the existing five-second cleanup reserve.
++            record_failure_cpu(cleanup_at)
+     finally:
++        # Freeze after the failure CPU sample. Never decode on the stop path.
++        if scheduler is not None:
++            scheduler.stop()
+         # Watchdog loss can close the controller's heartbeat socket before END.
+         try:
+             if (not completion_requested and pidfd is not None
+@@ -991,6 +1074,9 @@
+                 report['pulse_relay']['delivery_failure'] = relay_delivery
+                 report['delivery'].append(relay_delivery)
+         if group is not None:
++            # A failure first discovered during cleanup still has one chance.
++            if report['primary'] is not None or report['cleanup'] or report['delivery']:
++                record_failure_cpu(whole)
+             try:
+                 group_context.__exit__(None, None, None)
+             except Exception as exc:
+@@ -1008,6 +1094,8 @@
+                     os.close(fd)
+                 except OSError as exc:
+                     report['cleanup'].append(f'{name}: {exc}')
++        if scheduler is not None:
++            report['scheduler_diagnostics'] = scheduler.finish(whole, report['cleanup'])
+         report['observations'] = [asdict(event) for event in observations]
+         report['execution_disposition'] = ('INCOMPLETE' if report['cleanup'] or report['delivery']
+                                            or not terminal_observed or not observations or not observations[-1].empty else
+--- a/snapshot/qualification/d1/managed-deployment/deploy.py
++++ b/snapshot/qualification/d1/managed-deployment/deploy.py
+@@ -65,7 +65,8 @@
+ for module in ('managed_native.py', 'private_x11.py', 'launch_authority.py', 'native_stage.py',
+                'pulse_producer.py', 'native_terminal.py', 'native_observer.py', 'native_authorization.py',
+                'native_capture.py', 'private_media.py', 'verify_fixture_capture.py', 'pulse_relay.py',
+-               'gameplay_control.py', 'private_gameplay_input.py', 'native_gameplay_evidence.py'):
++               'library_profile.py', 'private_gameplay_input.py', 'library_proof.py', 'library_server.py',
++               'library_scheduler.py'):
+     INPUTS[PACKAGE / module] = RUNNER / module
+ for relative in ('services/libretro_runtime/gameplay_capture.py',
+                  'services/libretro_runtime/abi.py',
+@@ -74,7 +75,15 @@
+                  'services/libretro_runtime/profiled_protocol.py',
+                  'services/libretro_runtime/profiled_request.py',
+                  'services/libretro_runtime/profiled_plan_context.py',
+-                 'services/libretro_runtime/gx_diagnostic.py',
++                 'services/libretro_runtime/cleanup_diagnostics.py',
++                 'services/libretro_runtime/socket_io.py',
++                 'services/libretro_runtime/save_limits.py',
++                 'services/libretro_runtime/library_admission.py',
++                 'services/libretro_runtime/library_pins.py',
++                 'services/libretro_runtime/library_stream.py',
++                 'services/libretro_runtime/library_supervisor.py',
++                 'services/libretro_runtime/worker_persistence.py',
++                 'services/libretro_runtime/worker_save_transport.py',
+                  'services/libretro_runtime/protocol.py',
+                  'services/libretro_runtime/launch_boundary.py',
+                  'services/libretro_runtime/managed_cgroup.py',
+@@ -725,7 +734,7 @@
+         raise ValueError('Launch controls differ from the independently supplied digest')
+ 
+ 
+-def run(owner, scenario, launch_controls, launch_controls_sha256):
++def run(owner, scenario, launch_controls, launch_controls_sha256, *, library):
+     if scenario != 'worker':
+         raise ValueError('Only the reviewed managed worker scenario is available')
+     if not READY.is_file():
+@@ -747,10 +756,10 @@
+     child = [PYTHON, '-I', '-S', '-B', str(RUNNER / 'managed_run.py'), 'run', scenario,
+              str(evidence / 'run.json'), owner['payload_sha256'], str(launch_controls),
+              launch_controls_sha256]
+-    return capture_runner(child, evidence)
+-
+-
+-def capture_runner(child, evidence):
++    return capture_runner(child, evidence, library)
++
++
++def capture_runner(child, evidence, library):
+     """Retain the observer's own process status and bounded diagnostic streams."""
+     process = None
+     buffers = {'stdout': bytearray(), 'stderr': bytearray()}
+@@ -760,7 +769,9 @@
+     started = time.monotonic_ns()
+     deadline = time.monotonic() + RUN_SECONDS
+     try:
+-        process = subprocess.Popen(child, env=ENV, stdin=subprocess.DEVNULL,
++        reader, writer, policy_pin = library
++        env = {**ENV, 'D1_READER': str(reader), 'D1_WRITER': str(writer), 'D1_LIBRARY': policy_pin}
++        process = subprocess.Popen(child, env=env, pass_fds=(reader, writer), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    cwd='/', start_new_session=True)
+         active = {process.stdout.fileno(): 'stdout', process.stderr.fileno(): 'stderr'}
+@@ -1034,7 +1045,7 @@
+             if digest(read_file(Path(__file__).absolute())) != owner['hashes'][str(PACKAGE / 'deploy.py')]:
+                 raise RuntimeError('Running deployment script differs from the owned installation')
+             if args.action == 'run':
+-                return run(owner, args.scenario, args.launch_controls, args.launch_controls_sha256)
++                raise RuntimeError('Use the one-shot Library server with an authenticated host stream')
+             teardown(owner)
+             return 0
+         except (Exception, KeyboardInterrupt) as error:
+--- a/snapshot/qualification/d1/managed-deployment/private_x11.py
++++ b/snapshot/qualification/d1/managed-deployment/private_x11.py
+@@ -11,7 +11,8 @@
+ import struct
+ import time
+ 
+-from verify_fixture_capture import GENESIS_ASPECT
++from library_profile import ASPECTS
++from services.libretro_runtime.library_pins import PLATFORM
+ 
+ 
+ AUTHORITY = Path("/run/retrovault-d1-qt32/io/Xauthority")
+@@ -263,7 +264,7 @@
+ 
+ 
+ def _centered_viewport(window):
+-    aspect = GENESIS_ASPECT
++    aspect = ASPECTS[PLATFORM]
+     height = min(window["height"], int(window["width"] / aspect))
+     width = max(1, int(height * aspect))
+     return {
+--- a/snapshot/qualification/d1/managed-deployment/private_media.py
++++ b/snapshot/qualification/d1/managed-deployment/private_media.py
+@@ -19,7 +19,8 @@
+ import subprocess
+ import time
+ 
+-from verify_fixture_capture import GENESIS_ASPECT
++from library_profile import ASPECTS
++from services.libretro_runtime.library_pins import PLATFORM
+ 
+ 
+ ROOT = Path('/run/retrovault-d1-qt32')
+@@ -48,7 +49,7 @@
+ FRAME_GAP = 0.12
+ MAX_POLL = 0.035
+ BLOCK = 8192
+-ASPECT = GENESIS_ASPECT
++ASPECT = ASPECTS[PLATFORM]
+ X_SIZE = (800, 750)
+ ENDPOINTS = (
+     ('xvfb', 'x_socket', IO / '.X11-unix/X126', '/usr/bin/Xvfb', 'd1admin'),
+--- a/snapshot/qualification/d1/managed-deployment/private_gameplay_input.py
++++ b/snapshot/qualification/d1/managed-deployment/private_gameplay_input.py
+@@ -7,11 +7,13 @@
+ from private_x11 import GET_WINDOW_ATTRIBUTES, QUERY_KEYMAP, QUERY_TREE, SCREEN, WINDOW, _centered_viewport
+ 
+ 
+-FIXTURE_SHA256 = "ea24396afcad165af052c060332ec6bdf0b9cd65aa41c2e3ebe53992580f8ce1"
+-PLAN = ("X_DOWN", "X_UP", "Z_DOWN", "Z_UP")
++from services.libretro_runtime.library_pins import CONTENT, PLATFORM
++from library_profile import buttons
++
++FIXTURE_SHA256 = CONTENT[2]
+ X_CODE, Z_CODE = 53, 52
+ PRESS, RELEASE = 2, 3
+-TX_LIMIT = 0.6
++TX_LIMIT = 0.066556
+ 
+ 
+ def require(ok, reason):
+@@ -125,22 +127,29 @@
+         self.index = 0
+         self.incomplete = None
+ 
++        self.plan = None
++
++    def bind(self, plan):
++        require(self.plan is None and plan in (buttons(PLATFORM, False), buttons(PLATFORM, True)),
++                'Unbound or repeated key schedule')
++        self.plan = plan
++
+     def advance(self, step, hard_deadline):
+         """Transmit a single transition and report only server-observed state."""
+-        require(self.incomplete is None and self.index < len(PLAN) and step == PLAN[self.index],
++        require(self.incomplete is None and self.index < len(self.plan) and step == self.plan[self.index],
+                 "Unexpected, replayed, or incomplete gameplay input transition")
+         now = self.viewport.monotonic()
+         require(type(hard_deadline) in (int, float) and math.isfinite(hard_deadline)
+                 and now < hard_deadline, "Private input deadline expired")
+         deadline = min(hard_deadline, now + TX_LIMIT)
+         down = self.index % 2 == 0
+-        code = X_CODE if self.index < 2 else Z_CODE
++        code = X_CODE if step[0] == "X" else Z_CODE
+         receipt = {**self.binding, "window": dict(self.window), "step": step, "keycode": code, "started_at": now,
+                    "fake_request_attempted": False, "key_may_be_held": not down}
+         cleanup = None
+         operation_failure = None
+         try:
+-            self.verify_live(deadline)
++            self.verify_live(deadline, quick=True)
+             with self.viewport._connect(deadline) as (client, root, authority):
+                 require(self.identity == self.viewport._preflight_identity == (root, authority)
+                         and root != self.window_id, "Private input endpoint changed")
+@@ -188,7 +197,7 @@
+                     operation_failure = InputEvidenceError(receipt, primary, cleanup)
+             if operation_failure is not None:
+                 raise operation_failure
+-            self.verify_live(deadline)
++            self.verify_live(deadline, quick=True)
+             completed = self.viewport.monotonic()
+             require(now <= completed < deadline, "Input readback crossed its deadline")
+         except Exception as error:
+--- a/snapshot/qualification/d1/managed-deployment/native_capture.py
++++ b/snapshot/qualification/d1/managed-deployment/native_capture.py
+@@ -17,13 +17,13 @@
+ import re
+ 
+ from verify_fixture_capture import (
+-    PCM_RMS_MIN, PCM_WORDS, XWD_LIMIT, genesis_gameplay_video_metrics, sega_pcm_metrics,
++    PCM_RMS_MIN, PCM_WORDS, XWD_LIMIT,
+ )
+ 
+ 
+ CAPTURE_SECONDS = 5
+ MIN_FRAME_GAP = 10
+-MAX_STATUS = 16
++MAX_STATUS = 48
+ MAX_POLLS = 4096
+ PCM_LIMIT = 1024 * 1024
+ PCM_CHUNK_LIMIT = 8192
+@@ -164,7 +164,7 @@
+     return f"{type(exc).__name__}: {exc}"[:512]
+ 
+ 
+-def observe(ports, binding, start_at, receive, *, gameplay_complete=None):
++def observe(ports, binding, start_at, receive, *, video_test, audio_test):
+     """Observe two settled XWD frames and a settled PCM window within five seconds."""
+     frozen, endpoint_bytes = _freeze_binding(binding)
+     _require(_finite_time(start_at) and start_at >= 0, "Invalid monotonic START time")
+@@ -209,12 +209,7 @@
+             if "status" in events:
+                 message = receive()
+                 observed_at = now()
+-                if message is None:
+-                    _require(gameplay_complete is not None and gameplay_packets < 8,
+-                             "Unexpected gameplay packet in private capture")
+-                    gameplay_packets += 1
+-                else:
+-                    statuses.append(_bind_status(message, frozen["run_id"], statuses, observed_at, gameplay_packets))
++                statuses.append(_bind_status(message, frozen["run_id"], statuses, observed_at))
+             progress = statuses[-1] if statuses else None
+ 
+             if "pcm" in events and settled_audio is None:
+@@ -232,7 +227,7 @@
+                 window = bytes(audio[audio_cursor:audio_cursor + PCM_WINDOW_BYTES])
+                 try:
+                     _require_settled_pcm(window)
+-                    metrics = sega_pcm_metrics(window)
++                    metrics = audio_test(window)
+                 except ValueError as exc:
+                     media_errors["pcm"] = _reason(exc)
+                     audio_cursor += PCM_STEP_BYTES
+@@ -242,7 +237,7 @@
+ 
+             minimum = pictures[0][1]["status"]["video_frames"] + MIN_FRAME_GAP if pictures else MIN_FRAME_GAP
+             if ("video" in events and len(pictures) < 2 and progress
+-                    and gameplay_complete is not None and gameplay_complete() and progress["frames"] >= 40
++                    and progress["frames"] >= 40
+                     and progress["video_frames"] >= minimum and progress["video_frames"] > last_video_count):
+                 last_video_count = progress["video_frames"]
+                 check_endpoints()
+@@ -259,16 +254,14 @@
+                          and (not pictures or captured_at > pictures[-1][1]["captured_at"]),
+                          "Private XWD capture time is stale or not bound to its STATUS")
+                 try:
+-                    metrics = genesis_gameplay_video_metrics(raw, capture["viewport"], pressed=False)
++                    metrics = video_test(raw, capture["viewport"])
+                 except ValueError as exc:
+                     media_errors["video"] = _reason(exc)
+                 else:
+                     pictures.append((raw, {"captured_at": captured_at, "status": progress, "metrics": metrics}))
+                 check_endpoints()
+ 
+-            if (len(pictures) == 2 and settled_audio is not None
+-                    and (gameplay_complete is None or (gameplay_packets == 8 and gameplay_complete()
+-                                                      and progress["frames"] >= 40))):
++            if len(pictures) == 2 and settled_audio is not None:
+                 check_endpoints()
+                 frames = [
+                     {**sample, "capture": _retain(ports, f"native-frame-{index}.xwd", raw)}
+--- a/snapshot/qualification/d1/managed-deployment/native_observer.py
++++ b/snapshot/qualification/d1/managed-deployment/native_observer.py
+@@ -16,19 +16,16 @@
+ import struct
+ import time
+ 
+-from services.libretro_runtime.gx_diagnostic import FPS, GxGameplayTranscript, STARTUP_GEOMETRY, verify_request
++from services.libretro_runtime.profiled_protocol import ProfiledTranscript
+ from services.libretro_runtime.profiled_protocol import decode, encode
+ from services.libretro_runtime.profiled_request import ProfiledWorkerPlan
+ 
+-from gameplay_control import GameplayControl
++from library_profile import validate_ready
+ from native_authorization import ConsumptionReceipt, LaunchBinding, consume_grant
+ from native_capture import CaptureFailure, observe
+ from private_media import MediaCloseFailure, MediaEvidenceDeliveryFailure, centered_viewport
+ 
+ 
+-CORE = '2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38'
+-CONTENT = 'ea24396afcad165af052c060332ec6bdf0b9cd65aa41c2e3ebe53992580f8ce1'
+-OPTIONS = 'd8c9ce4dfbf54fde17a2edd5aff7f4bf81dac8f8117996dd789bcc12e3d4b6ce'
+ FRAME_LIMIT = 4096
+ TRANSCRIPT_LIMIT = 65536
+ WORKLOAD_ID = 60321
+@@ -41,28 +38,6 @@
+ 
+ def canonical_value(value):
+     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+-
+-
+-def check_plan(binding, plan):
+-    require(type(binding) is LaunchBinding and type(plan) is ProfiledWorkerPlan,
+-            'Exact profiled binding and plan required')
+-    request = plan.request
+-    verify_request(request)
+-    require(plan.sha256 == binding.plan_sha256
+-            and plan.runtime_tree_sha256 == binding.runtime_sha256
+-            and plan.candidate_sha256 is None
+-            and request.run_id == binding.run_id
+-            and request.platform_id == 'platform.sega.genesis'
+-            and request.core_sha256 == binding.core_sha256 == CORE
+-            and request.content_sha256 == binding.content_sha256 == CONTENT,
+-            'Launch plan differs from the authority-bound Genesis diagnostic')
+-
+-
+-def check_ready(ready):
+-    require((ready['width'], ready['height']) == STARTUP_GEOMETRY
+-            and ready['source_sample_rate'] == 44100 and ready['sample_rate'] == 48000
+-            and ready['fps'] == FPS and ready['options_sha256'] == OPTIONS,
+-            'Genesis READY differs from the observed reset AV contract')
+ 
+ 
+ class Seqpacket:
+@@ -138,7 +113,7 @@
+         'Evidence receipt does not bind exact observer bytes')
+ 
+ 
+-def controller_exchange(transport, binding, plan, *, grant_directory_fd, grant_sha256,
++def controller_exchange(transport, binding, plan, *, proof, grant_directory_fd, grant_sha256,
+                         observe_binding, endpoints, verify_endpoints, before_configure, make_media, relay, retain,
+                         startup_deadline, hard_deadline, make_gameplay_input, monotonic=time.monotonic):
+     """Drive one diagnostic. The outer watchdog still owns failure containment.
+@@ -147,14 +122,16 @@
+     It does not read worker messages or the grant to establish live identities.
+     make_media is the private capture context, always closed before STOP.
+     """
+-    check_plan(binding,plan)
++    require(type(binding) is LaunchBinding and type(plan) is ProfiledWorkerPlan
++            and binding.plan_sha256 == plan.sha256 == proof.bridge.binding.plan_sha256,
++            'Unexpected Library run binding')
+     now = monotonic()
+     require(isfinite(startup_deadline) and isfinite(hard_deadline)
+             and now < startup_deadline <= hard_deadline and startup_deadline-now <= 15,
+             'Invalid manager-bound startup deadline')
+     require(type(endpoints) is dict and bool(endpoints),'Missing pinned private endpoints')
+-    transcript = GxGameplayTranscript(plan, binding.plan_sha256)
+-    gameplay = GameplayControl(binding, make_gameplay_input, monotonic=monotonic)
++    transcript = ProfiledTranscript(plan, binding.plan_sha256)
++    gameplay = proof
+     relay_worker = {'pid': binding.worker_pid, 'uid': WORKLOAD_ID, 'gid': WORKLOAD_ID, 'boot_id': binding.boot_id,
+                     'invocation': binding.invocation, 'run_id': binding.run_id}
+     records = []
+@@ -212,6 +189,7 @@
+         require(observe_binding(startup_deadline) == binding,
+                 'Held invocation, boot, artifacts or approval context changed')
+         transport.confirm(binding)
++        proof.bridge.confirm()
+         require(verify_endpoints(startup_deadline) == endpoints,
+                 'Held worker private endpoints changed before CONFIGURE')
+         require(monotonic() < startup_deadline, 'Startup deadline elapsed during verification')
+@@ -258,7 +236,8 @@
+         send('CONFIGURE',1,{'plan_sha256':binding.plan_sha256},startup_deadline)
+         ready = receive(startup_deadline)
+         require(ready['type']=='READY', 'Expected native READY before START')
+-        check_ready(ready['payload'])
++        validate_ready(plan.request.platform_id, ready['payload'])
++        proof.startup(startup_deadline, retain_record)
+         start_at = monotonic()
+         media_deadline = start_at+5
+         require(start_at < startup_deadline and media_deadline <= hard_deadline, 'No bounded capture time')
+@@ -270,31 +249,24 @@
+                          'boot_id':binding.boot_id,'payload_sha256':binding.manifest_sha256,
+                          'worker_pid':binding.worker_pid,'endpoints':endpoints}
+ 
+-        def send_gameplay_release(payload, deadline, handoff):
+-            send('GAMEPLAY_RELEASE', transcript.seq['parent']+1, payload, deadline, handoff=handoff)
+-
+-        def receive_capture():
+-            message = receive(media_deadline)
+-            if message['type'] == 'GAMEPLAY_FENCE':
+-                gameplay.fence(message['payload'], media_deadline, send_gameplay_release)
+-                return None
+-            if message['type'] == 'GAMEPLAY_RESUMED':
+-                gameplay.resumed(message['payload'])
+-                return None
+-            return message
+-
+-        media_port = make_media(media_binding,media_deadline)
++        proof.playing(startup_deadline)
++        media_port = make_media(media_binding, media_deadline)
+         with media_port as media:
+-            capture = observe(media, media_binding, start_at, receive_capture,
+-                              gameplay_complete=lambda: gameplay.complete)
+-            require(gameplay.complete and media.window_id == gameplay.input.window_id
+-                    and all(sample['metrics']['viewport'] == centered_viewport(gameplay.input.window)
+-                            for sample in capture['video']),
+-                    'Gameplay transitions and XWD capture did not use the same verified window')
+-        require(monotonic() <= media_deadline,'Private media path exceeded its deadline')
++            capture = observe(media, media_binding, start_at, lambda: receive(media_deadline),
++                              video_test=proof.initial_video, audio_test=proof.pcm)
++            require(monotonic() <= media_deadline, 'Private media capture exceeded five seconds')
++            # Bound the additional persistence actions within the existing
++            # worker frame cap. The initial 5s AV deadline remains unchanged.
++            deadline = min(start_at + 7.7, hard_deadline - 3)
++            media.deadline = deadline
++            proof.verify(media, capture, transport, receive, make_gameplay_input, retain_record, deadline)
++            require(media.window_id == proof.input.window_id
++                    and all(sample['metrics']['viewport'] == centered_viewport(proof.input.window)
++                            for sample in capture['video']), 'Unexpected private viewport')
+         relay_shutdown = not (media_port.cleanup_failures or media_port.stderr
+                               or media_port.stderr_delivery_failure)
+         terminal = stop(relay_shutdown=relay_shutdown)
++        proof.final(retain)
+     except Exception as error:
+         if not isinstance(error, MediaCloseFailure):
+             primary = error_text(error)
+@@ -318,7 +290,7 @@
+     gameplay_report = gameplay.report()
+     for role, name, observed in (
+         ('x11_evidence', 'native-gameplay-x11.json', gameplay.receipts),
+-        ('frame_boundaries', 'native-gameplay-frame-boundaries.json', gameplay.boundaries),
++        ('frame_boundaries', 'native-gameplay-frame-boundaries.json', gameplay.holds),
+     ):
+         try:
+             gameplay_report[role] = retain_record(name, observed)
+@@ -327,7 +299,7 @@
+     result = {'binding':asdict(binding),'grant':receipt,'transcript':records,'capture':capture,
+               'terminal':terminal,'primary':primary,'cleanup_failure':cleanup,
+               'private_media_cleanup_diagnostics':media_cleanup, 'private_media_delivery_failures':media_delivery,
+-              'recorder_stderr_observed':recorder_stderr_observed, 'gameplay':gameplay_report}
++              'recorder_stderr_observed':recorder_stderr_observed, 'gameplay':gameplay_report, 'saves':proof.saves}
+     try:
+         retain_record('native-exchange.json',result)
+     except Exception as error:

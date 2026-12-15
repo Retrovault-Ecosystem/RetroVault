@@ -1,0 +1,13 @@
+{
+  "checkout": "6439f7a753d456302d0776a0345ac6976c898865",
+  "checkpoint": "2026-12-15",
+  "combined_history": "UNKNOWN",
+  "decoder_inventory_sha256": "d92b0ef7b64c999a575cc39453bfdf580486041294e7425fbb3610c133bbc0e2",
+  "last_rehearsal": "FAIL",
+  "prior_checkpoint": "49c2edfaddcb26c57243ed44d98eb83b214bdfc6",
+  "release": false,
+  "scheduler_cases": 85,
+  "scope": "Library qualification source and incremental scheduler diagnostics",
+  "snes_pair_inventory_sha256": "4b638a3a8e98511101b9470842f06c5bf87276be5660e10bcb748289f41864e8",
+  "source_count": 28
+}
