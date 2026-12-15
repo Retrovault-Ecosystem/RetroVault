@@ -1,0 +1,8 @@
+{
+  "backend_source_sha256": "5d6ba33db24ccfc083918b91160c42c2309b0c320b019536e219ecc8b56cde9a",
+  "backend_tests_stdout_sha256": "fadbcde8a3a782a37a1d8f47810c905e940cc77e9394006a2a7553b5056abf67",
+  "checkout_head": "6439f7a753d456302d0776a0345ac6976c898865",
+  "checkpoint": "2026-12-14",
+  "fixture_source_inventory_sha256": "f7749ffb2b9b497c136d5d35f5e4fe6e2bbde8d32dae284ed5250071299988d3",
+  "scope": "Library selection, save operations and original save fixture source. Live save and relaunch checks pending."
+}

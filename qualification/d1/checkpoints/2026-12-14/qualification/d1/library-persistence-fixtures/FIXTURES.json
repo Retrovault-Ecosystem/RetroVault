@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "fixtures": {
+    "nes": {
+      "file": "gameplay-diagnostic.nes",
+      "bytes": 24592,
+      "sha256": "f3233ceb6cbdd6c7ccd41981c2365dbe3e0c231bd5f6276d1ae3232a3bb4ffd5",
+      "core_sha256": "11813e035cf5b2055025762677a1ce87424856f3784a5dbbdb51e825fa3a6e54",
+      "advance_key": "X",
+      "commit_key": "Z",
+      "save_count_one_prefix_hex": "525601fe",
+      "sram_capacity_bytes": 8192,
+      "saved_payload_bytes": 8192
+    },
+    "snes": {
+      "file": "retrovault-snes-save.sfc",
+      "bytes": 32768,
+      "sha256": "834e1122fa8e837153b53eeaec6355f30e0010741e1d3b1905e56248a63b34c6",
+      "core_sha256": "18813c58df6cba5e0879f1bcab9a67657efa1e6cf5809b510066358632c8cf4b",
+      "advance_key": "Z",
+      "commit_key": "X",
+      "save_count_one_prefix_hex": "525601fe",
+      "sram_capacity_bytes": 8192,
+      "saved_payload_bytes": 8192,
+      "volatile_sample_xy": [64, 168],
+      "saved_sample_xy": [192, 168]
+    },
+    "genesis": {
+      "file": "retrovault-genesis-save.md",
+      "bytes": 65536,
+      "sha256": "55091a617db90d55cdc39c7e83a128afcf75d3be7ff2306bf664a76f482192de",
+      "core_sha256": "2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38",
+      "advance_key": "Z",
+      "commit_key": "X",
+      "save_count_one_prefix_hex": "5256000100fe",
+      "sram_capacity_bytes": 65536,
+      "saved_payload_bytes": 6,
+      "volatile_sample_xy": [60, 164],
+      "saved_sample_xy": [188, 164]
+    }
+  }
+}
