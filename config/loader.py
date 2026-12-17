@@ -69,6 +69,15 @@ def _merge_config(
 
 
 class ConfigLoader:
+    # Set only by the trial application's composition root.
+    desktop_trial = False
+
+    @property
+    def direct_selection_file(self):
+        if self.desktop_trial and self.runtime_file == _default_runtime_file():
+            return config_file('desktop-trial-consoles.json')
+        return None
+
     def __init__(
         self,
         default_file=None,
@@ -146,6 +155,21 @@ class ConfigLoader:
 
         try:
             from .library_preferences import normalize_loaded_preferences
-            return validate_config(normalize_loaded_preferences(_merge_config(defaults, runtime)))
+            merged = validate_config(normalize_loaded_preferences(_merge_config(defaults, runtime)))
+            selection = self.direct_selection_file
+            if selection is not None:
+                platforms = []
+                if selection.is_file():
+                    values = json.loads(selection.read_text(encoding='utf-8'))
+                    if (type(values) is not dict or values.keys() != {'emulation'}
+                            or type(values['emulation']) is not dict
+                            or values['emulation'].keys() != {'libretro_direct_platforms'}):
+                        raise ValueError('Invalid desktop trial console selection.')
+                    platforms = validate_config(values)['emulation']['libretro_direct_platforms']
+                    from services.emulators.models import NES, SNES
+                    if not set(platforms) <= {NES, SNES}:
+                        raise ValueError('The desktop trial supports NES and SNES.')
+                merged.setdefault('emulation', {})['libretro_direct_platforms'] = platforms
+            return merged
         except ValueError as exc:
             raise ValueError(f"Invalid configuration ({self.default_file}, {self.runtime_file}): {exc}") from exc

@@ -1,7 +1,15 @@
-import shutil
+from contextlib import ExitStack
+import errno
+import fcntl
+import os
+import secrets
+import stat
 from pathlib import Path
 
+from services import file_guard as guard
+
 from .models import (
+    AssetRevision,
     AssetExecutionResult,
     AssetLayoutMove,
     AssetLayoutPlan,
@@ -97,7 +105,7 @@ class AssetOrganizer:
             (
                 path
                 for path in source.rglob("*")
-                if path.is_file()
+                if path.is_file() and not path.is_symlink()
             ),
             key=lambda path: (
                 str(
@@ -113,9 +121,12 @@ class AssetOrganizer:
             if path.suffix.casefold() != ".cfg":
                 continue
 
-            references = self._overlay_references(
-                path
-            )
+            try:
+                descriptor = path.lstat()
+                references = self._overlay_references(path)
+            except OSError as error:
+                errors.append(f"Cannot inspect {path}: {error}")
+                continue
 
             if not references:
                 continue
@@ -127,6 +138,7 @@ class AssetOrganizer:
                 path,
                 overlays
                 / path.relative_to(source),
+                descriptor=descriptor,
             )
             recognized.add(path)
 
@@ -334,62 +346,13 @@ class AssetOrganizer:
                     )
                 )
 
-            links = [
-                candidate
-                for candidate
-                in component_source.rglob("*")
-                if candidate.is_symlink()
-            ]
-
-            if links:
-                errors.append(
-                    (
-                        f"{component} contains "
-                        "symbolic links."
-                    )
-                )
-
-            files = [
-                candidate
-                for candidate
-                in component_source.rglob("*")
-                if (
-                    candidate.is_file()
-                    and not candidate.is_symlink()
-                )
-            ]
-
+            revision, files = _package_preview(component_source, destination, component, errors)
             if not files:
-                errors.append(
-                    (
-                        f"{component} contains "
-                        "no files."
-                    )
-                )
-
-            total_bytes = 0
-
-            for file_path in files:
-                try:
-                    total_bytes += (
-                        file_path.stat().st_size
-                    )
-                except OSError:
-                    errors.append(
-                        (
-                            f"{component} contains "
-                            "an unreadable file: "
-                            f"{file_path}"
-                        )
-                    )
-
+                errors.append(f"{component} contains no files.")
             moves.append(
                 AssetLayoutMove(
-                    component=component,
-                    source=component_source,
-                    destination=destination,
-                    file_count=len(files),
-                    total_bytes=total_bytes,
+                    component=component, source=component_source, destination=destination,
+                    file_count=len(files), total_bytes=sum(files.values()), revision=revision,
                 )
             )
 
@@ -420,97 +383,8 @@ class AssetOrganizer:
                 "Asset layout plan is not ready."
             )
 
-        for move in plan.moves:
-            if not move.source.is_dir():
-                raise ValueError(
-                    "Layout component source "
-                    f"no longer exists: {move.source}"
-                )
-
-            if move.destination.exists():
-                raise ValueError(
-                    "Layout component destination "
-                    f"now exists: {move.destination}"
-                )
-
-            files = [
-                path
-                for path in move.source.rglob("*")
-                if (
-                    path.is_file()
-                    and not path.is_symlink()
-                )
-            ]
-
-            total_bytes = sum(
-                path.stat().st_size
-                for path in files
-            )
-
-            if (
-                len(files) != move.file_count
-                or total_bytes != move.total_bytes
-            ):
-                raise ValueError(
-                    "Layout component changed "
-                    f"after planning: {move.source}"
-                )
-
-        completed = []
-
-        try:
-            for move in plan.moves:
-                move.destination.parent.mkdir(
-                    parents=True,
-                    exist_ok=True,
-                )
-
-                shutil.move(
-                    str(move.source),
-                    str(move.destination),
-                )
-
-                completed.append(move)
-        except Exception as exc:
-            rollback_errors = []
-
-            for move in reversed(
-                completed
-            ):
-                try:
-                    move.source.parent.mkdir(
-                        parents=True,
-                        exist_ok=True,
-                    )
-
-                    if move.destination.exists():
-                        shutil.move(
-                            str(move.destination),
-                            str(move.source),
-                        )
-                except Exception as rollback_exc:
-                    rollback_errors.append(
-                        str(rollback_exc)
-                    )
-
-            if rollback_errors:
-                raise RuntimeError(
-                    "Canonical layout move and "
-                    "rollback failed: "
-                    + "; ".join(
-                        rollback_errors
-                    )
-                ) from exc
-
-            raise RuntimeError(
-                "Canonical layout move failed; "
-                "completed components were "
-                "rolled back."
-            ) from exc
-
-        return AssetLayoutResult(
-            moves=tuple(completed)
-        )
+        _transfer(plan.moves, "Canonical layout", "Layout component")
+        return AssetLayoutResult(moves=plan.moves)
 
     def plan_shader_package(
         self,
@@ -564,32 +438,7 @@ class AssetOrganizer:
                 f"already exists: {destination}"
             )
 
-        symbolic_links = [
-            path
-            for path in source.rglob("*")
-            if path.is_symlink()
-        ]
-
-        if symbolic_links:
-            errors.append(
-                "Shader package contains "
-                "symbolic links."
-            )
-
-        files = sorted(
-            (
-                path
-                for path in source.rglob("*")
-                if path.is_file()
-                and not path.is_symlink()
-            ),
-            key=lambda path: (
-                str(
-                    path.relative_to(source)
-                ).casefold()
-            ),
-        )
-
+        revision, files = _package_preview(source, destination, "Shader package", errors)
         presets = [
             path
             for path in files
@@ -623,30 +472,10 @@ class AssetOrganizer:
                 "shader package."
             )
 
-        total_bytes = 0
-
-        for file_path in files:
-            try:
-                total_bytes += (
-                    file_path.stat().st_size
-                )
-            except OSError:
-                errors.append(
-                    "Shader package file cannot "
-                    f"be read: {file_path}"
-                )
-
         return AssetPackagePlan(
-            category="shader",
-            source=source,
-            destination=destination,
-            file_count=len(files),
-            total_bytes=total_bytes,
-            errors=tuple(
-                dict.fromkeys(
-                    errors
-                )
-            ),
+            category="shader", source=source, destination=destination,
+            file_count=len(files), total_bytes=sum(files.values()),
+            errors=tuple(dict.fromkeys(errors)), revision=revision,
         )
 
     def execute_package(
@@ -666,101 +495,7 @@ class AssetOrganizer:
                 "Asset package plan is not ready."
             )
 
-        if not plan.source.is_dir():
-            raise ValueError(
-                "Package source no longer exists."
-            )
-
-        if plan.destination.exists():
-            raise ValueError(
-                "Package destination now exists."
-            )
-
-        current_files = [
-            path
-            for path in plan.source.rglob("*")
-            if path.is_file()
-            and not path.is_symlink()
-        ]
-
-        if len(current_files) != plan.file_count:
-            raise ValueError(
-                "Package contents changed after "
-                "planning."
-            )
-
-        current_bytes = sum(
-            path.stat().st_size
-            for path in current_files
-        )
-
-        if current_bytes != plan.total_bytes:
-            raise ValueError(
-                "Package contents changed after "
-                "planning."
-            )
-
-        plan.destination.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        try:
-            shutil.move(
-                str(plan.source),
-                str(plan.destination),
-            )
-        except Exception as exc:
-            rollback_error = None
-
-            if (
-                plan.destination.exists()
-                and not plan.source.exists()
-            ):
-                try:
-                    shutil.move(
-                        str(plan.destination),
-                        str(plan.source),
-                    )
-                except Exception as rollback_exc:
-                    rollback_error = (
-                        rollback_exc
-                    )
-
-            if rollback_error is not None:
-                raise RuntimeError(
-                    "Shader package move and "
-                    "rollback failed."
-                ) from rollback_error
-
-            raise RuntimeError(
-                "Shader package move failed."
-            ) from exc
-
-        if (
-            plan.source.exists()
-            or not plan.destination.is_dir()
-        ):
-            try:
-                if (
-                    plan.destination.exists()
-                    and not plan.source.exists()
-                ):
-                    shutil.move(
-                        str(plan.destination),
-                        str(plan.source),
-                    )
-            except Exception as rollback_exc:
-                raise RuntimeError(
-                    "Shader package verification "
-                    "and rollback failed."
-                ) from rollback_exc
-
-            raise RuntimeError(
-                "Shader package move could not "
-                "be verified and was rolled back."
-            )
-
+        _transfer((plan,), "Shader package", "Package contents")
         return AssetPackageResult(
             category=plan.category,
             source=plan.source,
@@ -786,146 +521,8 @@ class AssetOrganizer:
                 "Asset plan is not ready."
             )
 
-        self._validate_execution_plan(
-            plan
-        )
-
-        completed = []
-        created_directories = []
-
-        try:
-            for move in plan.moves:
-                self._create_parent_directories(
-                    move.destination.parent,
-                    created_directories,
-                )
-
-                shutil.move(
-                    str(move.source),
-                    str(move.destination),
-                )
-
-                completed.append(move)
-        except Exception as exc:
-            rollback_errors = (
-                self._rollback(
-                    completed,
-                    created_directories,
-                )
-            )
-
-            message = (
-                "Asset move failed; completed "
-                "moves were rolled back."
-            )
-
-            if rollback_errors:
-                message = (
-                    "Asset move and rollback failed: "
-                    + "; ".join(
-                        rollback_errors
-                    )
-                )
-
-            raise RuntimeError(
-                message
-            ) from exc
-
-        return AssetExecutionResult(
-            moved=tuple(completed)
-        )
-
-    @staticmethod
-    def _validate_execution_plan(
-        plan,
-    ):
-        destinations = set()
-
-        for move in plan.moves:
-            if not move.source.is_file():
-                raise ValueError(
-                    "Planned source no longer exists: "
-                    f"{move.source}"
-                )
-
-            if move.destination in destinations:
-                raise ValueError(
-                    "Duplicate destination in plan: "
-                    f"{move.destination}"
-                )
-
-            destinations.add(
-                move.destination
-            )
-
-            if move.destination.exists():
-                raise ValueError(
-                    "Planned destination now exists: "
-                    f"{move.destination}"
-                )
-
-    @staticmethod
-    def _create_parent_directories(
-        directory,
-        created_directories,
-    ):
-        missing = []
-        current = directory
-
-        while not current.exists():
-            missing.append(
-                current
-            )
-            current = current.parent
-
-        directory.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        for created in reversed(
-            missing
-        ):
-            if created not in created_directories:
-                created_directories.append(
-                    created
-                )
-
-    @staticmethod
-    def _rollback(
-        completed,
-        created_directories,
-    ):
-        errors = []
-
-        for move in reversed(
-            completed
-        ):
-            try:
-                move.source.parent.mkdir(
-                    parents=True,
-                    exist_ok=True,
-                )
-
-                if move.destination.exists():
-                    shutil.move(
-                        str(move.destination),
-                        str(move.source),
-                    )
-            except Exception as exc:
-                errors.append(
-                    f"{move.destination}: {exc}"
-                )
-
-        for directory in reversed(
-            created_directories
-        ):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-
-        return tuple(errors)
+        _transfer(plan.moves, "Asset", "Planned source")
+        return AssetExecutionResult(moved=plan.moves)
 
     @staticmethod
     def _overlaps(
@@ -968,11 +565,8 @@ class AssetOrganizer:
         config_path,
     ):
         try:
-            lines = config_path.read_text(
-                encoding="utf-8",
-                errors="replace",
-            ).splitlines()
-        except OSError:
+            lines = guard.read(config_path).decode("utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
             return ()
 
         references = []
@@ -1021,10 +615,10 @@ class AssetOrganizer:
         category,
         source,
         destination,
+        *,
+        descriptor=None,
     ):
-        destination = destination.resolve(
-            strict=False
-        )
+        destination = destination.absolute()
 
         existing = planned.get(
             destination
@@ -1040,15 +634,295 @@ class AssetOrganizer:
             )
             return
 
-        if destination.exists():
+        if destination.exists() or destination.is_symlink():
             errors.append(
                 "Destination already exists: "
                 f"{destination}"
             )
             return
 
+        try:
+            revision = _preview(source, destination, tree=False)
+            if descriptor is not None:
+                guard.require(source.name, descriptor, dict(revision.entries)["."])
+        except (OSError, ValueError) as error:
+            errors.append(f"Cannot verify {source}: {error}")
+            return
         planned[destination] = AssetMove(
-            category=category,
-            source=source,
-            destination=destination,
+            category=category, source=source, destination=destination, revision=revision
         )
+
+
+def _preview(source, destination, *, tree):
+    """Observe the whole move before confirmation, including missing parents."""
+    base = destination.parent
+    while not base.exists() and not base.is_symlink():
+        if base.parent == base:
+            raise ValueError("Destination has no local parent")
+        base = base.parent
+    with guard.directory(base) as ancestor, guard.directory(source.parent) as folder:
+        info = folder.info(source.name)
+        digest = None
+        if tree:
+            with folder.child(source.name) as package:
+                entries = guard.scan(package.fd)
+                package.check()
+        else:
+            with guard.regular(folder.fd, source.name, expected=info) as (handle, _):
+                digest = guard.fingerprint(handle.fileno(), info.st_size)
+            entries = {".": info}
+        folder.verify(source.name, entries["."])
+        folder.check()
+        ancestor.check()
+        return AssetRevision(source, destination, folder.original, base, ancestor.original,
+                             tuple(entries.items()), digest)
+
+
+def _package_preview(source, destination, label, errors):
+    try:
+        revision = _preview(source, destination, tree=True)
+    except (OSError, ValueError) as error:
+        errors.append(f"Cannot verify {label}: {error}")
+        return None, {}
+    files = {}
+    for name, info in revision.entries:
+        if stat.S_ISLNK(info.st_mode):
+            errors.append(f"{label} contains symbolic links.")
+        elif stat.S_ISDIR(info.st_mode):
+            continue
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            errors.append(f"{label} contains a special or multiply linked file: {name}")
+        else:
+            files[source / name] = info.st_size
+    return revision, files
+
+
+def _verify(folder, name, entries, digest, *, moved=False):
+    folder.check()
+    root = entries["."]
+    current = folder.info(name)
+    guard.require(name, root, current, moved=moved)
+    if stat.S_ISDIR(root.st_mode):
+        with folder.child(name) as package:
+            guard.verify_tree(package.fd, entries, moved=moved)
+    else:
+        with guard.regular(folder.fd, name, expected=current) as (handle, info):
+            if guard.fingerprint(handle.fileno(), info.st_size) != digest:
+                raise guard.Changed(f"Asset contents changed: {name}")
+    folder.verify(name, current)
+    folder.check()
+    return current
+
+
+def _copy_file(source, name, target, dest, info, digest=None):
+    """Same no-clobber commit for a file copied between filesystems."""
+    with guard.regular(source.fd, name, expected=info) as (handle, _):
+        if digest is None:
+            digest = guard.fingerprint(handle.fileno(), info.st_size)
+
+        def check_source():
+            source.check()
+            source.verify(name, info)
+
+        with target.writer(dest, expected=None, digest=digest, check=check_source) as pending:
+            remaining = info.st_size
+            while remaining:
+                block = handle.read(min(remaining, 1024 * 1024))
+                if not block or pending.stream.write(block) != len(block):
+                    raise OSError(f"Incomplete copy: {name}")
+                remaining -= len(block)
+            pending.stream.flush()
+            fd = pending.stream.fileno()
+            _set_metadata(handle.fileno(), fd, info)
+        return pending.published
+
+
+def _set_metadata(source_fd, destination_fd, entry):
+    # Refuse to discard desktop tags or an access ACL on a less capable volume.
+    for key in os.listxattr(source_fd):
+        if key.startswith(("user.", "system.posix_acl_")):
+            os.setxattr(destination_fd, key, os.getxattr(source_fd, key))
+    os.fchmod(destination_fd, entry.st_mode & 0o777)
+    os.utime(destination_fd, ns=(entry.st_atime_ns, entry.st_mtime_ns))
+
+
+def _copy_across(source, target, move, original):
+    """Build a private, verified copy. Retire sources only after the whole batch."""
+    name, dest = move.source.name, move.destination.name
+    if not stat.S_ISDIR(original["."].st_mode):
+        return {".": _copy_file(source, name, target, dest, original["."], move.revision.digest)}
+
+    temporary = ".retrovault-import-" + secrets.token_hex(16)
+    copied = {}
+
+    def fill(left, right, prefix):
+        for leaf in os.listdir(left.fd):
+            key = prefix + leaf
+            info = original.get(key)
+            if info is None:
+                raise guard.Changed(f"Unexpected package entry: {key}")
+            left.verify(leaf, info)
+            if stat.S_ISDIR(info.st_mode):
+                with left.child(leaf) as sub, right.child(leaf, create=True, exclusive=True) as out:
+                    guard.require(key, info, os.fstat(sub.fd))
+                    try:
+                        fill(sub, out, key + "/")
+                    finally:
+                        # Record the owned directory even when a nested copy
+                        # failed. Unknown additions still fail verify_tree.
+                        copied[key] = os.fstat(out.fd)
+            else:
+                copied[key] = _copy_file(left, leaf, right, leaf, info)
+        _set_metadata(left.fd, right.fd, os.fstat(left.fd))
+        os.fsync(right.fd)
+
+    with source.child(name) as src, target.child(temporary, create=True, exclusive=True) as stage:
+        try:
+            fill(src, stage, "")
+            copied["."] = os.fstat(stage.fd)
+            if copied.keys() != original.keys():
+                raise guard.Changed("Incomplete package copy")
+            _verify(source, name, original, None)
+            _verify(target, temporary, copied, None)
+            guard.rename(target.fd, temporary, target.fd, dest, guard.NOREPLACE)
+        except BaseException as primary:
+            try:
+                # Never adopt foreign additions into the cleanup inventory.
+                copied["."] = os.fstat(stage.fd)
+                guard.remove_tree(target, temporary, copied)
+            except (OSError, ValueError) as cleanup:
+                primary.add_note(f"Check {target.path / temporary}. Cleanup failed: {cleanup}")
+            raise
+    return copied
+
+
+def _publish(source, target, move, original):
+    name, dest = move.source.name, move.destination.name
+    if os.fstat(target.fd).st_dev == original["."].st_dev:
+        try:
+            with guard.detached(source.fd, name, original["."]) as (private, selected):
+                # Check the actual detached entry before moving it out of its
+                # directory. A source-name substitution must stay at source.
+                _verify(source, private, original, move.revision.digest, moved=True)
+                target.check()
+                source.verify(private, selected)
+                guard.rename(source.fd, private, target.fd, dest, guard.NOREPLACE)
+            return dict(original), False
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            # Separate mounts can share st_dev. The source must be back in
+            # place before switching to copy mode.
+            original["."] = _verify(source, name, original, move.revision.digest, moved=True)
+    return _copy_across(source, target, move, original), True
+
+
+def _transfer(moves, label, description):
+    """One protocol for individual files, whole packages and multi-package layouts."""
+    with ExitStack() as held:
+        directories = {}
+        locked = set()
+        prepared = []
+        applied = []
+
+        def opened(path):
+            if path not in directories:
+                directories[path] = held.enter_context(guard.directory(path))
+            return directories[path]
+
+        def reserve(directory):
+            if directory.original not in locked:
+                fcntl.flock(directory.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked.add(directory.original)
+
+        # Check the entire preview before creating even the first destination directory.
+        seen = set()
+        for move in moves:
+            rev = move.revision
+            if rev is None or (move.source, move.destination) != (rev.source, rev.destination):
+                raise guard.Changed("Move differs from the confirmed preview")
+            if move.destination in seen:
+                raise ValueError(f"Duplicate destination in plan: {move.destination}")
+            seen.add(move.destination)
+            if not move.source.exists():
+                raise ValueError(f"{description} no longer exists: {move.source}")
+            if move.destination.exists() or move.destination.is_symlink():
+                raise ValueError(f"Planned destination now exists: {move.destination}")
+            try:
+                source, anchor = opened(move.source.parent), opened(rev.base)
+                if (source.original, anchor.original) != (rev.parent, rev.base_identity):
+                    raise guard.Changed("Parent directory changed")
+                reserve(source)
+                entries = dict(rev.entries)
+                _verify(source, move.source.name, entries, rev.digest)
+            except (ValueError, OSError) as error:
+                raise guard.Changed(f"{description} changed after planning: {move.source}") from error
+            prepared.append((move, source, anchor, entries))
+
+        try:
+            for move, source, target, original in prepared:
+                rev = move.revision
+                for part in move.destination.parent.relative_to(rev.base).parts:
+                    child = target.path / part
+                    if child not in directories:
+                        target.check()
+                        directories[child] = held.enter_context(target.child(part, create=True, exclusive=True))
+                    target = directories[child]
+                name, dest = move.source.name, move.destination.name
+                reserve(target)
+                _verify(source, name, original, rev.digest)
+                target.check()
+                target.verify(dest, None)
+                pins, copied = _publish(source, target, move, original)
+                applied.append((move, source, target, original, pins, copied))
+                pins["."] = _verify(target, dest, pins, rev.digest, moved=True)
+                os.fsync(target.fd)
+                os.fsync(source.fd)
+
+            for move, source, target, original, pins, copied in applied:
+                _verify(target, move.destination.name, pins, move.revision.digest)
+                if copied:
+                    _verify(source, move.source.name, original, move.revision.digest)
+                else:
+                    source.verify(move.source.name, None)
+        except BaseException as primary:
+            errors = list(getattr(primary, "__notes__", ()))
+            if isinstance(primary, guard.PublicationUncertain):
+                errors.append(str(primary))
+            for move, source, target, original, pins, copied in reversed(applied):
+                name, dest = move.source.name, move.destination.name
+                try:
+                    _verify(target, dest, pins, move.revision.digest)
+                    source.check()
+                    if copied:
+                        _verify(source, name, original, move.revision.digest)
+                        guard.remove_tree(target, dest, pins)
+                    else:
+                        with guard.detached(target.fd, dest, pins["."]) as (temp, _):
+                            _verify(target, temp, pins, move.revision.digest, moved=True)
+                            source.check()
+                            guard.rename(target.fd, temp, source.fd, name, guard.NOREPLACE)
+                        _verify(source, name, original, move.revision.digest, moved=True)
+                    os.fsync(source.fd)
+                    os.fsync(target.fd)
+                except (OSError, ValueError) as error:
+                    errors.append(f"{move.destination}: {error}")
+            if errors:
+                raise RuntimeError(f"{label} move and rollback failed: " + ", ".join(errors)) from primary
+            if not isinstance(primary, Exception):
+                raise
+            raise RuntimeError(f"{label} move failed; completed moves were rolled back.") from primary
+
+        # Once source retirement begins, a failure must preserve all verified destinations.
+        for move, source, target, original, pins, copied in applied:
+            if copied:
+                try:
+                    def verify_target():
+                        _verify(target, move.destination.name, pins, move.revision.digest)
+                    verify_target()
+                    guard.remove_tree(source, move.source.name, original, check=verify_target)
+                    verify_target()
+                except (OSError, ValueError) as error:
+                    raise guard.PublicationUncertain(
+                        f"Copy complete. Check both {move.source} and {move.destination}: {error}"
+                    ) from error

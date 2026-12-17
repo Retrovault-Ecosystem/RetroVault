@@ -857,4 +857,75 @@ def library_stylesheet():
     return (
         _library_stylesheet_with_game_details_scroll()
         + library_game_details_scroll_stylesheet()
+        + """
+        QFrame#PlayBar, QWidget#EmptyShelf {
+            background: #101b29;
+            border: 1px solid #28425e;
+            border-radius: 11px;
+        }
+        QFrame#PlayBar QLabel#PlayingTitle {
+            color: #f2f7ff;
+            font-weight: 700;
+            font-size: 17px;
+        }
+        QLabel#PlayingHint, QLabel#EmptyHint { color: #a2bad2; font-size: 13px; }
+        QLabel#EmptyHeading { font-size: 22px; font-weight: 700; }
+        QFrame#PlayBar QPushButton {
+            min-height: 36px; padding: 1px 12px;
+        }
+        QFrame#PlayBar QPushButton#LibraryLaunchAction:enabled {
+            background-color: #55c7e8;
+            color: #071620;
+            font-weight: 700;
+            border: 1px solid #55c7e8;
+            min-width: 136px;
+        }
+        QFrame#PlayBar QPushButton#LibraryLaunchAction:enabled:hover {
+            background-color: #99e4fa;
+        }
+        QFrame#PlayBar QPushButton#GameInfoAction:checked {
+            color: #ddfaff;
+            border: 1px solid #55c7e8;
+            background-color: #133955;
+        }
+        QFrame#PlayBar QPushButton#LibraryStopAction:enabled {
+            background: #50262b;
+            color: #ffe2de;
+            border: 1px solid #c36c6c;
+        }
+        QFrame#PlayBar QPushButton#LibraryStopAction:enabled:hover {
+            background: #682c37;
+        }
+        QWidget#LibraryToolbar { border-radius: 10px; }
+        QStackedWidget#LibraryViewStack { background: transparent; border: none; }
+        QWidget#LibraryGameCard[selected="true"] {
+            background: #12324a;
+            border: 2px solid #55c7e8;
+        }
+        QWidget#LibraryGameCard:hover { background: #172a3d; }
+        QWidget#LibraryGrid:focus { border: 1px solid #467894; border-radius: 8px; }
+        QLabel#LibraryInspectorSummary { font-size: 14px; color: #bacfdf; padding: 0 0 4px; }
+        QLabel#LibraryGameTitle { font-size: 14px; }
+        QLabel#LibraryGameInfo { font-size: 12px; color: #adc1d5; }
+        QLabel#LibraryGameCover { border: none; background: transparent; }
+        QListView#LibraryDetailsList, QListView#LibraryCompactList {
+            alternate-background-color: #142234;
+            background: #101b29;
+            border: 1px solid #22384f;
+            border-radius: 9px;
+            outline: none;
+            padding: 4px;
+        }
+        QListView#LibraryDetailsList::item, QListView#LibraryCompactList::item {
+            padding: 8px 12px;
+            border: 1px solid transparent;
+            border-radius: 6px;
+        }
+        QListView#LibraryDetailsList::item:selected, QListView#LibraryCompactList::item:selected {
+            background: #133955; color: #ffffff; border: 1px solid #55c7e8;
+        }
+        QListView#LibraryDetailsList::item:hover:!selected, QListView#LibraryCompactList::item:hover:!selected {
+            background: #1d3247;
+        }
+        """
     )

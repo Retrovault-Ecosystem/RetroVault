@@ -1,6 +1,7 @@
 from config.paths import config_file
 import json
-import os
+from services import file_guard as guard
+from services.library.identity_migration import write_store
 from pathlib import Path
 
 from services.library.identity import game_identity, family_identities
@@ -44,16 +45,13 @@ class CollectionStore:
             "collections": [],
         }
 
-    def _read(self):
-        if not self.collections_file.is_file():
+    def _read(self, source=None):
+        source = source or guard.Snapshot(self.collections_file)
+        if source.data is None:
             return self._empty_data()
 
         try:
-            data = json.loads(
-                self.collections_file.read_text(
-                    encoding="utf-8"
-                )
-            )
+            data = json.loads(source.data.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError(
                 "Invalid RetroVault collections file: "
@@ -143,45 +141,8 @@ class CollectionStore:
             "collections": normalized_collections,
         }
 
-    def _write(self, data):
-        data = dict(data, version=2)
-        self.collections_file.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        temporary = (
-            self.collections_file.parent
-            / (
-                self.collections_file.name
-                + ".tmp"
-            )
-        )
-
-        payload = json.dumps(
-            data,
-            indent=2,
-            sort_keys=True,
-        ) + "\n"
-
-        try:
-            with temporary.open(
-                "w",
-                encoding="utf-8",
-            ) as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(
-                    handle.fileno()
-                )
-
-            os.replace(
-                temporary,
-                self.collections_file,
-            )
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+    def _write(self, data, source, migrate=False):
+        write_store(source, dict(data, version=2), migrate=migrate)
 
     def _find(self, data, name):
         normalized = _normalized_name(name)
@@ -205,7 +166,8 @@ class CollectionStore:
 
     def create(self, name):
         normalized = _normalized_name(name)
-        data = self._read()
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
 
         if any(
             collection["name"].casefold()
@@ -223,13 +185,14 @@ class CollectionStore:
             }
         )
 
-        self._write(data)
+        self._write(data, source)
 
         return normalized
 
     def rename(self, current_name, new_name):
         normalized = _normalized_name(new_name)
-        data = self._read()
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
         collection = self._find(
             data,
             current_name,
@@ -246,12 +209,13 @@ class CollectionStore:
             )
 
         collection["name"] = normalized
-        self._write(data)
+        self._write(data, source)
 
         return normalized
 
     def delete(self, name):
-        data = self._read()
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
         collection = self._find(
             data,
             name,
@@ -261,7 +225,7 @@ class CollectionStore:
             collection
         )
 
-        self._write(data)
+        self._write(data, source)
 
     def identities(self, name):
         data = self._read()
@@ -275,7 +239,8 @@ class CollectionStore:
 
     def add_game(self, name, game):
         identity = game_identity(game)
-        data = self._read()
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
         collection = self._find(
             data,
             name,
@@ -285,13 +250,14 @@ class CollectionStore:
             collection["games"].append(
                 identity
             )
-            self._write(data)
+            self._write(data, source)
 
         return identity
 
     def remove_game(self, name, game):
         identity = game_identity(game)
-        data = self._read()
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
         collection = self._find(
             data,
             name,
@@ -300,7 +266,7 @@ class CollectionStore:
         remaining = [key for key in collection["games"] if key not in family_identities(game)]
         if remaining != collection["games"]:
             collection["games"] = remaining
-            self._write(data)
+            self._write(data, source)
 
         return identity
 
@@ -309,13 +275,13 @@ class CollectionStore:
 
     def migrate_identities(self, mapping):
         from copy import deepcopy
-        from services.library.identity_migration import backup_original, mapped_list
-        data = self._read()
+        from services.library.identity_migration import mapped_list
+        source = guard.Snapshot(self.collections_file)
+        data = self._read(source)
         migrated = deepcopy(data)
         for collection in migrated["collections"]:
             collection["games"] = mapped_list(collection["games"], mapping)
-        if self.collections_file.exists():
-            raw = json.loads(self.collections_file.read_text(encoding="utf-8"))
+        if source.data is not None:
+            raw = json.loads(source.data)
             if migrated != data or raw.get("version") != 2:
-                backup_original(self.collections_file)
-                self._write(migrated)
+                self._write(migrated, source, True)

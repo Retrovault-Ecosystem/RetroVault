@@ -71,6 +71,44 @@ def test_cheat_input_exists_until_launcher_copies_it(tmp_path):
     assert not generated.exists()
 
 
+@pytest.mark.parametrize('when', ['initial', 'after_selection'])
+def test_unavailable_settings_report_cause_without_launch_or_history(tmp_path, when):
+    controller, game, calls, generated = setup_controller(tmp_path)
+    reads = [] if when == 'initial' else [controller.config]
+    controller.config_loader.load.side_effect = [*reads, OSError('cannot read settings')]
+    assert not controller.launch(game, **calls)
+    calls['status'].assert_called_with('Unable to load core settings: cannot read settings')
+    assert controller.last_result == {'success': False, 'error': 'cannot read settings'}
+    controller.launcher.launch.assert_not_called()
+    controller.launcher.launch_direct.assert_not_called()
+    calls['played'].assert_not_called()
+    assert not generated.exists()
+
+
+@pytest.mark.parametrize('use_managed_first', [True, False])
+def test_backend_change_during_selection_never_switches_save_route(
+        tmp_path, monkeypatch, use_managed_first):
+    from services.emulators.models import NES
+    controller, game, calls, generated = setup_controller(tmp_path)
+    game.rvdb_platform_id = NES
+    retroarch = controller.config
+    managed = {'emulation': {'libretro_direct_platforms': [NES]}}
+    controller.config_loader.load.side_effect = (
+        [managed, retroarch] if use_managed_first else [retroarch, managed])
+    if use_managed_first:
+        archive = tmp_path / 'edition.7z'
+        archive.write_bytes(b'fixture')
+        calls['choose_edition'] = lambda: {'rom': str(archive), 'local_file_id': 'local-file:edition'}
+        controller.launcher.managed_archives = True
+        monkeypatch.setattr('services.emulators.managed_archive.resolve_archive', lambda *args: object())
+    assert not controller.launch(game, **calls)
+    assert 'emulator changed' in controller.last_result['error']
+    controller.launcher.launch.assert_not_called()
+    controller.launcher.launch_direct.assert_not_called()
+    calls['played'].assert_not_called()
+    assert not generated.exists()
+
+
 @pytest.mark.parametrize('step', ['edition', 'archive', 'cheats'])
 def test_cancel_does_not_write_history_or_prepare_cheats(tmp_path, step):
     c, game, calls, generated = setup_controller(tmp_path)

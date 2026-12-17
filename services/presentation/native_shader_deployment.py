@@ -1,8 +1,11 @@
+from contextlib import ExitStack
+import fcntl
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from services import file_guard as guard
 
 from .visual_catalog import (
     VisualAsset,
@@ -286,10 +289,7 @@ class NativeShaderDeploymentService:
     def _static_references(
         preset,
     ):
-        text = preset.read_text(
-            encoding="utf-8",
-            errors="replace",
-        )
+        text = guard.read(preset, single=False).decode("utf-8", errors="replace")
 
         references = []
 
@@ -568,282 +568,95 @@ class NativeShaderDeploymentService:
             destination_preset=destination_preset,
         )
 
-    @staticmethod
-    def _copy_to_staging(
-        source,
-        destination,
-    ):
-        destination.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+    def deploy(self, asset):
+        plan = self.plan(asset)
+        token = asset.id.replace("/", "_")
+        staging = ".retrovault-shader-staging-" + token
+        backup = ".retrovault-shader-backup-" + token
+        root = self.shader_root / "retrovault"
+        if plan.destination_preset != root / plan.relative_preset or root == self.package_root:
+            raise ValueError("Expected an unredirected shader destination")
 
-        shutil.copyfile(
-            source,
-            destination,
-        )
+        with guard.directory(self.shader_root.parent, create=True, lock=fcntl.LOCK_EX) as parent, ExitStack() as held:
+            for name in (staging, backup):
+                if parent.info(name) is not None:
+                    raise guard.Changed(f"Inspect the existing shader installation folder: {parent.path / name}")
 
-        with destination.open(
-            "rb"
-        ) as handle:
-            os.fsync(
-                handle.fileno()
-            )
+            # Reserve only the listed dependencies. Other shader packages may
+            # be very large and never belong to this installer.
+            targets = {}
+            prior = {}
+            original = {}
+            payloads = {}
+            installed = {}
+            for relative, source in zip(plan.relative_files, plan.source_files, strict=True):
+                destination = root / relative
+                folder = held.enter_context(guard.directory(destination.parent, create=True))
+                targets[relative] = folder
+                entry = prior[relative] = folder.info(relative.name)
+                if entry is not None:
+                    original[relative.as_posix()] = folder.read(relative.name, expected=entry)
+                payloads[relative] = guard.read(source, single=False)
 
-    @staticmethod
-    def _remove_tree(
-        path,
-    ):
-        if path.exists():
-            shutil.rmtree(
-                path
-            )
+            # Retain previous bytes through the last dependency and any rollback.
+            recovery = held.enter_context(parent.child(backup, create=True, exclusive=True))
+            inventory = guard.populate(recovery, original)
 
-    @staticmethod
-    def _remove_empty_parents(
-        path,
-        *,
-        stop,
-    ):
-        current = path
+            def check(*, changing=None):
+                parent.check()
+                parent.verify(staging, None)
+                recovery.check()
+                guard.verify_tree(recovery.fd, inventory)
+                for path, target in targets.items():
+                    target.check()
+                    if path != changing:
+                        target.verify(path.name, installed.get(path, prior[path]))
+                if self.plan(asset) != plan or any(
+                    guard.read(source, single=False) != payloads[path]
+                    for path, source in zip(plan.relative_files, plan.source_files, strict=True)
+                ):
+                    raise guard.Changed("Shader dependencies changed during installation")
 
-        while current != stop:
             try:
-                current.rmdir()
-            except OSError:
-                break
-
-            current = current.parent
-
-    def deploy(
-        self,
-        asset,
-    ):
-        plan = self.plan(
-            asset
-        )
-
-        parent = self.shader_root.parent
-
-        parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        token = asset.id.replace(
-            "/",
-            "_",
-        )
-
-        staging = (
-            parent
-            / (
-                ".retrovault-shader-staging-"
-                + token
-            )
-        )
-
-        backup = (
-            parent
-            / (
-                ".retrovault-shader-backup-"
-                + token
-            )
-        )
-
-        self._remove_tree(
-            staging
-        )
-        self._remove_tree(
-            backup
-        )
-
-        staging.mkdir(
-            parents=True
-        )
-
-        existing = set()
-        installed = []
-
-        try:
-            for source, relative in zip(
-                plan.source_files,
-                plan.relative_files,
-            ):
-                self._copy_to_staging(
-                    source,
-                    staging / relative,
-                )
-
-            for source, relative in zip(
-                plan.source_files,
-                plan.relative_files,
-            ):
-                staged = (
-                    staging
-                    / relative
-                )
-
-                if (
-                    staged.read_bytes()
-                    != source.read_bytes()
-                ):
-                    raise RuntimeError(
-                        "Native RVV shader staging "
-                        "verification failed."
+                check()
+                for path, data in payloads.items():
+                    if original.get(path.as_posix()) == data:
+                        continue
+                    installed[path] = targets[path].write(
+                        path.name, data, expected=prior[path],
+                        check=lambda path=path: check(changing=path),
+                        prefix=".retrovault-shader-staging-",
                     )
-
-            if self.shader_root.exists():
-                if not self.shader_root.is_dir():
-                    raise ValueError(
-                        "Configured shader root "
-                        "must be a directory."
-                    )
-            else:
-                self.shader_root.mkdir(
-                    parents=True,
-                    exist_ok=True,
-                )
-
-            backup.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            for relative in plan.relative_files:
-                destination = (
-                    self.shader_root
-                    / "retrovault"
-                    / relative
-                ).resolve()
-
-                self._assert_within(
-                    destination,
-                    self.shader_root,
-                    message=(
-                        "Native RVV shader "
-                        "destination escaped the "
-                        "configured shader root."
-                    ),
-                )
-
-                if destination.exists():
-                    if not destination.is_file():
-                        raise ValueError(
-                            "Native RVV shader "
-                            "destination must be "
-                            "a regular file."
-                        )
-
-                    existing.add(
-                        relative
-                    )
-
-                    backup_file = (
-                        backup
-                        / relative
-                    )
-
-                    self._copy_to_staging(
-                        destination,
-                        backup_file,
-                    )
-
-                destination.parent.mkdir(
-                    parents=True,
-                    exist_ok=True,
-                )
-
-            for relative in plan.relative_files:
-                staged = (
-                    staging
-                    / relative
-                )
-
-                destination = (
-                    self.shader_root
-                    / "retrovault"
-                    / relative
-                ).resolve()
-
-                os.replace(
-                    staged,
-                    destination,
-                )
-
-                installed.append(
-                    relative
-                )
-
-            for source, relative in zip(
-                plan.source_files,
-                plan.relative_files,
-            ):
-                destination = (
-                    self.shader_root
-                    / "retrovault"
-                    / relative
-                )
-
-                if (
-                    not destination.is_file()
-                    or destination.read_bytes()
-                    != source.read_bytes()
-                ):
-                    raise RuntimeError(
-                        "Native RVV shader deployment "
-                        "verification failed."
-                    )
-
-        except Exception:
-            for relative in reversed(
-                installed
-            ):
-                destination = (
-                    self.shader_root
-                    / "retrovault"
-                    / relative
-                )
-
-                if relative in existing:
-                    backup_file = (
-                        backup
-                        / relative
-                    )
-
-                    if backup_file.is_file():
-                        destination.parent.mkdir(
-                            parents=True,
-                            exist_ok=True,
-                        )
-
-                        os.replace(
-                            backup_file,
-                            destination,
-                        )
-                else:
-                    if destination.is_file():
-                        destination.unlink()
-
-                    self._remove_empty_parents(
-                        destination.parent,
-                        stop=self.shader_root,
-                    )
-
-            self._remove_tree(
-                staging
-            )
-            self._remove_tree(
-                backup
-            )
-
-            raise
-
-        self._remove_tree(
-            staging
-        )
-        self._remove_tree(
-            backup
-        )
-
+                check()
+            except BaseException as primary:
+                problems = []
+                for path, published in reversed(installed.items()):
+                    target = targets[path]
+                    try:
+                        target.check()
+                        if prior[path] is None:
+                            with guard.detached(target.fd, path.name, published) as (temp, current):
+                                target.verify(temp, current)
+                                os.unlink(temp, dir_fd=target.fd)
+                                os.fsync(target.fd)
+                        else:
+                            target.write(path.name, original[path.as_posix()], expected=published,
+                                         mode=prior[path].st_mode & 0o777)
+                    except (OSError, ValueError) as cleanup:
+                        problems.append(f"{path}: {cleanup}")
+                if problems or isinstance(primary, guard.PublicationUncertain):
+                    raise guard.PublicationUncertain(
+                        f"Inspect {recovery.path}. Incomplete shader rollback: {problems}"
+                    ) from primary
+                try:
+                    guard.remove_tree(parent, backup, inventory)
+                except (OSError, ValueError) as cleanup:
+                    primary.add_note(f"Inspect {recovery.path}. Cleanup failed: {cleanup}")
+                raise
+            try:
+                guard.remove_tree(parent, backup, inventory)
+            except (OSError, ValueError) as cleanup:
+                raise guard.PublicationUncertain(
+                    f"Shader installed. Inspect {recovery.path}: {cleanup}"
+                ) from cleanup
         return plan

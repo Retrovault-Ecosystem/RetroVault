@@ -95,7 +95,7 @@ def test_writer_failure_preserves_original_and_cleans_unique_temporary(tmp_path,
     runtime.write_text(original)
     def fail(*args):
         raise OSError('write denied')
-    monkeypatch.setattr('config.writer.os.replace', fail)
+    monkeypatch.setattr('config.writer.guard.rename', fail)
     with pytest.raises(OSError, match='denied'):
         ConfigWriter(runtime).update({'retroarch': {'executable': 'retroarch'}})
     assert runtime.read_text() == original
@@ -189,3 +189,24 @@ window.close()
     result = subprocess.run([sys.executable, '-c', code], cwd=tmp_path, env=env,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_startup_receipt_identifies_validated_bytes_without_reopening(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from services.rvdb import RVDBService
+
+    source = tmp_path / "rvdb.json"
+    payload = RVDB_BUNDLE.read_bytes()
+    source.write_bytes(payload)
+    load = RVDBService.from_bundle
+
+    def replace_after_validation(path):
+        result = load(path)
+        source.write_bytes(b"late replacement")
+        return result
+
+    monkeypatch.setattr(RVDBService, "from_bundle", staticmethod(replace_after_validation))
+    report = check_startup(ConfigLoader(runtime_file=tmp_path / "unused.json"), bundle_path=source)
+    assert report.bundle_available
+    assert report.bundle_sha256 == sha256(payload).hexdigest()
+    assert source.read_bytes() == b"late replacement"

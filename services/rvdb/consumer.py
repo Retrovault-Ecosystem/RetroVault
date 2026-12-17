@@ -1,6 +1,9 @@
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
+
+from services import file_guard as guard
 
 
 class RVDBError(Exception):
@@ -34,15 +37,27 @@ class RVDBConsumer:
             )
 
         try:
-            data = json.loads(
-                self.bundle_path.read_text(
-                    encoding="utf-8"
-                )
-            )
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise RVDBError(
-                f"Unable to read RVDB bundle: {self.bundle_path}"
-            ) from exc
+            resolved = self.bundle_path.resolve(strict=True)
+            with guard.directory(resolved.parent) as folder:
+                current = folder.info(resolved.name)
+                payload = folder.read(resolved.name, expected=current, single=False)
+                nodes, edges = self.decode(payload, self.bundle_path)
+                digest = hashlib.sha256(payload).hexdigest()
+                if self.bundle_path.resolve(strict=True) != resolved:
+                    raise guard.Changed('Bundle location changed during read')
+                folder.check()
+                folder.verify(resolved.name, current)
+        except (OSError, ValueError) as exc:
+            raise RVDBError(f"Unable to read RVDB bundle: {self.bundle_path}") from exc
+        self._nodes, self._edges, self.bundle_sha256 = nodes, edges, digest
+
+    @staticmethod
+    def decode(payload: bytes, label="offline candidate") -> tuple[dict, dict]:
+        """Validate the exact bytes the caller holds without reopening a path."""
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise RVDBError(f"Unable to read RVDB bundle: {label}") from exc
 
         if not isinstance(data, dict):
             raise RVDBError(
@@ -93,8 +108,7 @@ class RVDBConsumer:
                         f"{entity_id}.{relationship}"
                     )
 
-        self._nodes = nodes
-        self._edges = edges
+        return nodes, edges
 
     def get_entity(
         self,

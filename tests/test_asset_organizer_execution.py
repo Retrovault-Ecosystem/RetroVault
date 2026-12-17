@@ -1,5 +1,3 @@
-import shutil
-
 import pytest
 
 from services.assets import (
@@ -279,29 +277,26 @@ def test_failure_rolls_back_completed_moves(
         shaders,
     )
 
-    real_move = shutil.move
+    real_move = organizer_module.guard.rename
     calls = 0
 
     def failing_move(
-        source_name,
-        destination_name,
+        src_fd, source_name, dst_fd, destination_name, flags,
     ):
         nonlocal calls
-        calls += 1
+        if src_fd != dst_fd:
+            calls += 1
 
-        if calls == 2:
+        if src_fd != dst_fd and calls == 2:
             raise OSError(
                 "simulated move failure"
             )
 
-        return real_move(
-            source_name,
-            destination_name,
-        )
+        return real_move(src_fd, source_name, dst_fd, destination_name, flags)
 
     monkeypatch.setattr(
-        organizer_module.shutil,
-        "move",
+        organizer_module.guard,
+        "rename",
         failing_move,
     )
 
@@ -335,3 +330,125 @@ def test_executor_requires_asset_plan():
         AssetOrganizer().execute(
             object()
         )
+
+
+@pytest.mark.parametrize("replace", ["source", "parent", "redirect"])
+def test_asset_preview_rejects_substitution(tmp_path, replace):
+    source, overlays, shaders = make_roots(tmp_path)
+    config, image, shader = make_assets(source)
+    manager = AssetOrganizer()
+    plan = manager.plan(source, overlays, shaders)
+    if replace == "source":
+        image.write_bytes(b"x" * image.stat().st_size)
+    else:
+        original = overlays.with_name("previous")
+        overlays.rename(original)
+        if replace == "redirect":
+            overlays.symlink_to(original, target_is_directory=True)
+        else:
+            overlays.mkdir()
+    with pytest.raises(ValueError, match="changed after planning"):
+        manager.execute(plan)
+    assert all(p.exists() for p in (config, image, shader))
+    assert not any(shaders.iterdir())
+
+
+def test_swap_at_detach_keeps_replacement_at_source(tmp_path, monkeypatch):
+    source, overlays, shaders = make_roots(tmp_path)
+    config, image, shader = make_assets(source)
+    manager = AssetOrganizer()
+    plan = manager.plan(source, overlays, shaders)
+    real = organizer_module.guard.rename
+
+    def swap(fd, name, out, target, flags):
+        if name == config.name and target.startswith(".retiring-"):
+            config.rename(config.with_suffix(".old"))
+            config.write_bytes(b"concurrent")
+        return real(fd, name, out, target, flags)
+
+    monkeypatch.setattr(organizer_module.guard, "rename", swap)
+    with pytest.raises(RuntimeError):
+        manager.execute(plan)
+    assert config.read_bytes() == b"concurrent"
+    assert config.with_suffix(".old").is_file()
+    assert all(p.is_file() for p in (image, shader))
+    assert not plan.moves[0].destination.exists()
+
+
+@pytest.mark.parametrize("compete", ["destination", "rollback", "recreated_source"])
+def test_move_and_rollback_never_clobber_another_writer(tmp_path, monkeypatch, compete):
+    source, overlays, shaders = make_roots(tmp_path)
+    make_assets(source)
+    manager = AssetOrganizer()
+    plan = manager.plan(source, overlays, shaders)
+    first, second, untouched = plan.moves
+    before = first.source.read_bytes()
+    real = organizer_module.guard.rename
+
+    def collide(fd, name, out, target, flags):
+        if target == second.destination.name and fd != out:
+            second.destination.write_bytes(b"theirs")
+            if compete == "rollback":
+                first.destination.write_bytes(b"newer")
+            elif compete == "recreated_source":
+                first.source.write_bytes(b"recreated")
+        return real(fd, name, out, target, flags)
+
+    monkeypatch.setattr(organizer_module.guard, "rename", collide)
+    with pytest.raises(RuntimeError) as caught:
+        manager.execute(plan)
+    assert second.destination.read_bytes() == b"theirs"
+    assert second.source.is_file() and untouched.source.is_file()
+    if compete == "destination":
+        assert first.source.read_bytes() == before and not first.destination.exists()
+    else:
+        assert "rollback failed" in str(caught.value)
+        if compete == "rollback":
+            assert first.destination.read_bytes() == b"newer"
+        else:
+            assert first.source.read_bytes() == b"recreated"
+            assert first.destination.read_bytes() == before
+
+
+def test_preview_rejects_config_changed_after_reference_read(tmp_path, monkeypatch):
+    source, overlays, shaders = make_roots(tmp_path)
+    config, _, _ = make_assets(source)
+    manager = AssetOrganizer()
+    original = manager._overlay_references
+
+    def change(path):
+        refs = original(path)
+        config.write_bytes(b'redirected')
+        return refs
+
+    monkeypatch.setattr(manager, "_overlay_references", change)
+    plan = manager.plan(source, overlays, shaders)
+    assert not plan.ready and any("changed" in message for message in plan.errors)
+    assert config.read_bytes() == b"redirected"
+
+
+def test_rollback_refuses_last_moment_destination_swap(tmp_path, monkeypatch):
+    source, overlays, shaders = make_roots(tmp_path)
+    make_assets(source)
+    manager = AssetOrganizer()
+    plan = manager.plan(source, overlays, shaders)
+    first, second, _ = plan.moves
+    real = organizer_module.guard.rename
+    failed = False
+
+    def swap(fd, name, out, target, flags):
+        nonlocal failed
+        if fd != out and target == second.destination.name:
+            failed = True
+            raise OSError("interrupted")
+        if failed and name == first.destination.name and target.startswith(".retiring-"):
+            first.destination.rename(first.destination.with_suffix(".old"))
+            first.destination.write_bytes(b"user")
+        return real(fd, name, out, target, flags)
+
+    monkeypatch.setattr(organizer_module.guard, "rename", swap)
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        manager.execute(plan)
+    assert first.destination.read_bytes() == b"user"
+    assert first.destination.with_suffix(".old").exists()
+    assert second.source.exists()

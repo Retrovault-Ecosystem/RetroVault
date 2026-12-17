@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -570,11 +571,120 @@ def test_extraction_is_cached(
         archive
     )
 
-    second = runtime.resolve(
-        archive
-    )
+    with patch.object(runtime, '_extract', side_effect=AssertionError):
+        second = runtime.resolve(archive)
 
     assert first == second
+
+
+@pytest.mark.parametrize('bad_cache', [b'orig', b'WRONG!!!'])
+def test_partial_and_same_length_corrupt_cache_are_rebuilt(tmp_path, bad_cache):
+    archive = _make_7z(tmp_path, 'Game.7z', [('game.gen', b'original')])
+    original = archive.read_bytes()
+    runtime = ArchiveRuntime(cache_root=tmp_path / 'cache')
+    game = Path(runtime.resolve(archive))
+    game.write_bytes(bad_cache)
+    assert runtime.resolve(archive) == str(game)
+    assert game.read_bytes() == b'original' and archive.read_bytes() == original
+
+
+@pytest.mark.parametrize('name', ['@Game.nes', '-Game.nes', 'Game?.nes', 'Game*.nes', '日本/Game.nes'])
+def test_launch_selects_only_the_literal_member(tmp_path, name):
+    archive = _make_7z(tmp_path, 'Game.7z', [(name, b'selected'), ('Game1.nes', b'other')])
+    cache = tmp_path / 'cache'
+    runtime = ArchiveRuntime(cache_root=cache)
+    game = Path(runtime.resolve(archive, member=name))
+    assert game.read_bytes() == b'selected'
+    assert [p for p in cache.rglob('*') if p.is_file()] == [game]
+
+
+@pytest.mark.parametrize('result', ['short', 'wrong', 'long', 'exit', 'timeout', 'changed'])
+def test_damaged_extraction_never_replaces_cache_or_leaks_child(tmp_path, monkeypatch, result):
+    from services.retroarch import archive_runtime as module
+    archive = _make_7z(tmp_path, 'Game.7z', [('game.sfc', b'complete')])
+    cache = tmp_path / 'cache'
+    runtime = ArchiveRuntime(cache_root=cache)
+    game = Path(runtime.resolve(archive))
+    game.write_bytes(b'incomplete')
+    original_popen = subprocess.Popen
+    children = []
+
+    def start(args, **kwargs):
+        if args[1] != 'x':
+            return original_popen(args, **kwargs)
+        payload = {'short': b'abc', 'long': b'complete+', 'wrong': b'different'[:8]}.get(result, b'complete')
+        code = f'import os,time; os.write(1, {payload!r})'
+        if result == 'exit':
+            code += '; raise SystemExit(2)'
+        if result == 'timeout':
+            code += '; os.close(1); time.sleep(20)'
+        if result == 'changed':
+            replacement = tmp_path / 'replacement'
+            replacement.write_bytes(archive.read_bytes())
+            replacement.replace(archive)
+        child = original_popen([sys.executable, '-I', '-S', '-B', '-c', code], **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(module.subprocess, 'Popen', start)
+    monkeypatch.setattr(module, '_EXTRACT_SECONDS', .3 if result == 'timeout' else 5)
+    with pytest.raises(TimeoutError if result == 'timeout' else ValueError):
+        runtime.resolve(archive)
+    assert len(children) == 1 and children[0].returncode is not None
+    assert game.read_bytes() == b'incomplete'
+    assert [p for p in cache.rglob('*') if p.is_file()] == [game]
+
+
+@pytest.mark.parametrize('linked', ['directory', 'file'])
+def test_cache_links_cannot_redirect_extraction(tmp_path, linked):
+    archive = _make_7z(tmp_path, 'Game.7z', [('folder/game.md', b'new')])
+    runtime = ArchiveRuntime(cache_root=tmp_path / 'cache')
+    folder = runtime._destination(archive) / 'folder'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    existing = outside / 'game.md'
+    existing.write_bytes(b'old')
+    if linked == 'directory':
+        folder.parent.mkdir(parents=True)
+        folder.symlink_to(outside)
+    else:
+        folder.mkdir(parents=True)
+        (folder / existing.name).symlink_to(existing)
+    with pytest.raises(ValueError, match='symbolic'):
+        runtime.resolve(archive)
+    assert existing.read_bytes() == b'old'
+    assert list(outside.iterdir()) == [existing]
+
+
+def test_listing_limit_precedes_parsing_or_extraction(tmp_path, monkeypatch):
+    monkeypatch.setattr('services.retroarch.archive_runtime._MAX_LIST_BYTES', 8)
+    archive = _make_7z(tmp_path, 'Game.7z', [('game.nes', b'x')])
+    runtime = ArchiveRuntime(cache_root=tmp_path / 'cache')
+    with pytest.raises(ValueError, match='exceeded'):
+        runtime.resolve(archive)
+    assert not runtime.cache_root.exists()
+
+
+def test_ambiguous_or_linked_entries_never_become_playable():
+    row = 'Path = Game.nes\nSize = 4\nAttributes = A\nEncrypted = -\nCRC = DEADBEEF'
+    for changed in ['Attributes = A lrwxrwxrwx', 'Attributes = D', 'Symbolic Link = out',
+                    'Hard Link = other', 'Folder = +']:
+        assert not ArchiveRuntime._parse_members(row.replace('Attributes = A', changed))
+    for malformed in [row + '\n\n' + row, row + '\nSize = 5', row.replace('DEADBEEF', 'bogus')]:
+        with pytest.raises(ValueError):
+            ArchiveRuntime._parse_members(malformed)
+    assert not ArchiveRuntime._parse_members(row.replace('Encrypted = -', 'Encrypted = +'))
+    assert not ArchiveRuntime._parse_members(row.replace('Size = 4', 'Size = 134217729'))
+
+
+def test_missing_checksum_prohibits_reusing_unverified_cached_bytes(tmp_path):
+    archive = _make_7z(tmp_path, 'Game.7z', [('game.nes', b'good')])
+    runtime = ArchiveRuntime(cache_root=tmp_path / 'cache')
+    game = Path(runtime.resolve(archive))
+    game.write_bytes(b'bad!')
+    members = runtime._parse_members('Path = game.nes\nSize = 4\nEncrypted = -\nCRC = ')
+    with patch.object(runtime, '_list_members', return_value=members):
+        assert Path(runtime.resolve(archive)).read_bytes() == b'good'
 
 
 def test_playable_members_exposes_archive_variants(
@@ -789,64 +899,16 @@ def test_archive_member_path_safety_accepts_relative_members(
     )
 
 
-def test_resolve_can_extract_explicit_archive_member(
-    tmp_path,
-):
-    archive = tmp_path / "Variant Game.7z"
-    archive.write_bytes(b"archive")
-
-    executable = tmp_path / "fake-7z"
-    executable.write_text("", encoding="utf-8")
-
-    runtime = ArchiveRuntime(
-        cache_root=tmp_path / "cache",
-        executable=str(executable),
-    )
-
-    members = [
-        "Variant Game (U) [!].nes",
-        "Variant Game (J).nes",
-    ]
-
-    selected = "Variant Game (J).nes"
-
-    def fake_run(command, **_kwargs):
-        class Result:
-            returncode = 0
-            stdout = ""
-            stderr = ""
-
-        if "x" in command:
-            output = next(
-                item[2:]
-                for item in command
-                if item.startswith("-o")
-            )
-            destination = Path(output)
-            extracted = destination / selected
-            extracted.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-            extracted.write_bytes(b"rom")
-
-        return Result()
-
-    with patch.object(
-        runtime,
-        "_list_members",
-        return_value=members,
-    ), patch(
-        "services.retroarch.archive_runtime.subprocess.run",
-        side_effect=fake_run,
-    ):
-        resolved = runtime.resolve(
-            archive,
-            member=selected,
-        )
-
-    assert Path(resolved).name == selected
-    assert Path(resolved).read_bytes() == b"rom"
+def test_resolve_can_extract_explicit_archive_member(tmp_path):
+    preferred = 'Variant Game (U) [!].nes'
+    selected = 'Variant Game (J).nes'
+    archive = _make_7z(tmp_path, 'Variant Game.7z', [(preferred, b'usa'), (selected, b'rom')])
+    runtime = ArchiveRuntime(cache_root=tmp_path / 'cache')
+    assert runtime.preferred_member(archive) == preferred
+    resolved = Path(runtime.resolve(archive, member=selected))
+    assert resolved.name == selected
+    assert resolved.read_bytes() == b'rom'
+    assert not resolved.with_name(preferred).exists()
 
 
 def test_resolve_rejects_unknown_explicit_archive_member(

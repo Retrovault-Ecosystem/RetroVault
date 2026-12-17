@@ -2,7 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from services.emulators.session import EmulatorSession
 from services.saves.context import save_context
 from services.saves.policy import SavePolicy
@@ -66,3 +66,113 @@ def test_ui_lists_save_kinds_separately_and_excludes_configs(setup):
     dialog.files.setCurrentRow(0)
     assert dialog.selected_target().local_file_id == 'edition'
     dialog.close()
+
+
+@pytest.fixture
+def dialog_with_save(setup):
+    app = QApplication.instance() or QApplication([])
+    game, config, session = setup
+    SavePolicy().enable(session, game.local_file_id, game.core, game.rom)
+    context = save_context(game, config.load())
+    save = context.sram / 'Game.srm'
+    save.write_bytes(b'old')
+    dialog = SaveManager(game, config, session)
+    try:
+        yield dialog, save
+    finally:
+        dialog.close()
+
+
+def test_save_actions_follow_selection_and_size(dialog_with_save):
+    dialog, save = dialog_with_save
+    assert dialog.context.rom.name in dialog.edition.text()
+    assert dialog.description.isHidden()
+    dialog.folders.click()
+    assert not dialog.description.isHidden()
+    assert str(save.parent) in dialog.description.text()
+    assert str(dialog.recovery.backup_root) in dialog.description.text()
+    assert not dialog.backup_button.isEnabled()
+    assert not dialog.restore_button.isEnabled()
+    dialog.files.setCurrentRow(0)
+    assert dialog.backup_button.isEnabled() and dialog.restore_button.isEnabled()
+    assert '3 bytes' in dialog.selection_info.text()
+    with save.open('r+b') as handle:
+        handle.truncate(8 * 1024 * 1024 + 1)
+    dialog.refresh()
+    assert dialog.files.currentRow() == 0
+    assert not dialog.backup_button.isEnabled() and not dialog.restore_button.isEnabled()
+    assert 'exceeds the 8 MiB limit' in dialog.selection_info.text()
+    assert not dialog.recovery.backup_root.exists()
+
+
+@pytest.mark.parametrize('alias', ['symlink', 'hardlink'])
+def test_external_alias_never_enables_save_actions(dialog_with_save, alias):
+    dialog, save = dialog_with_save
+    target = save.with_suffix('.unrelated')
+    save.rename(target)
+    if alias == 'symlink':
+        save.symlink_to(target)
+    else:
+        save.hardlink_to(target)
+    dialog.files.setCurrentRow(0)
+    assert not dialog.backup_button.isEnabled() and not dialog.restore_button.isEnabled()
+    dialog.refresh()
+    assert dialog.files.count() == 0
+    assert target.read_bytes() == b'old'
+
+
+def test_dialog_rejects_invalid_backup_before_confirmation(dialog_with_save, monkeypatch):
+    dialog, save = dialog_with_save
+    dialog.files.setCurrentRow(0)
+    bad = save.with_suffix('.rvsave')
+    bad.write_bytes(b'not an archive')
+    warning = Mock()
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a: (str(bad), ''))
+    monkeypatch.setattr(QMessageBox, 'question', Mock(side_effect=AssertionError))
+    monkeypatch.setattr(QMessageBox, 'warning', warning)
+    dialog.restore_button.click()
+    warning.assert_called_once()
+    assert 'backup' in warning.call_args.args[2]
+    assert save.read_bytes() == b'old'
+    assert not dialog.recovery.backup_root.exists()
+
+
+@pytest.mark.parametrize('choice', ['cancel', 'approve', 'changed', 'redirected'])
+def test_dialog_offers_only_matching_backup_and_preserves_current_progress(
+        dialog_with_save, monkeypatch, choice):
+    dialog, save = dialog_with_save
+    dialog.files.setCurrentRow(0)
+    info, warning = Mock(), Mock()
+    monkeypatch.setattr(QMessageBox, 'information', info)
+    monkeypatch.setattr(QMessageBox, 'warning', warning)
+    dialog.backup_button.click()
+    backup, = dialog.recovery.backup_root.glob('*.rvsave')
+    info.assert_called_once()
+    assert dialog.files.currentRow() == 0
+    save.write_bytes(b'current')
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a: (str(backup), ''))
+
+    def question(_parent, _title, prompt, _buttons, default):
+        assert 'Game.srm (7 bytes)' in prompt and f'{backup.name} (3 bytes)' in prompt
+        assert default == QMessageBox.StandardButton.No
+        if choice == 'changed':
+            dialog.context.rom.write_bytes(b'changed')
+        if choice == 'redirected':
+            context = dialog.context
+            dialog.policy.disable(dialog.session, context.local_file_id, context.core, context.rom)
+        return QMessageBox.StandardButton.No if choice == 'cancel' else QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, 'question', question)
+    dialog.restore()
+    assert dialog.files.currentRow() == 0
+    safety = set(dialog.recovery.backup_root.glob('*.rvsave')) - {backup}
+    if choice == 'approve':
+        assert save.read_bytes() == b'old' and info.call_count == 2
+        assert not warning.called
+        safety_backup, = safety
+        dialog.recovery.restore(dialog.selected_target(), safety_backup)
+        assert save.read_bytes() == b'current'
+    else:
+        assert not safety and save.read_bytes() == b'current'
+        assert warning.called == (choice in ('changed', 'redirected'))
+        info.assert_called_once()

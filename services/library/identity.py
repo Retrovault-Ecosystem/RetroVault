@@ -3,10 +3,11 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 import hashlib
 import json
-import os
 from pathlib import Path
-import tempfile
 from uuid import UUID, uuid4
+
+from services import file_guard as guard
+from .identity_migration import write_store
 
 
 def location_key(rom):
@@ -46,20 +47,12 @@ def project_identities(games, identities):
     return result
 
 
-def atomic_json(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+class _RegistryData(dict):
+    """Carry the scanned disk version without adding keys to the JSON format."""
+
+    def __init__(self, values, source):
+        super().__init__(values)
+        self.source = source
 
 
 def _signature(path):
@@ -69,11 +62,13 @@ def _signature(path):
 
 def _fingerprint(path, signature, control=None):
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            if control is not None:
-                control.report("Hashing")
-            digest.update(chunk)
+    with guard.directory(path.parent) as parent:
+        with guard.regular(parent.fd, path.name, single=False) as (handle, _):
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                if control is not None:
+                    control.report("Hashing")
+                digest.update(chunk)
+        parent.check()
     if _signature(path) != signature:
         raise OSError(f"File changed while establishing identity: {path}")
     return digest.hexdigest()
@@ -93,10 +88,11 @@ class IdentityRegistry:
         self.path = Path(path)
 
     def load(self):
-        if not self.path.exists():
-            return {"version": self.VERSION, "files": {}, "legacy_paths": {}}
+        source = guard.Snapshot(self.path)
+        if source.data is None:
+            return _RegistryData({"version": self.VERSION, "files": {}, "legacy_paths": {}}, source)
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(source.data.decode("utf-8"))
         except (ValueError, UnicodeError) as exc:
             raise ValueError("Invalid Library identity registry") from exc
         if (not isinstance(data, dict) or set(data) != {"version", "files", "legacy_paths"}
@@ -116,7 +112,7 @@ class IdentityRegistry:
         for path, identity in data["legacy_paths"].items():
             if not Path(path).is_absolute() or not isinstance(identity, str) or identity not in data["files"]:
                 raise ValueError("Invalid legacy identity mapping")
-        return data
+        return _RegistryData(data, source)
 
     def stage(self, games, *, control=None, original=None):
         """Assign IDs to new scan objects; do not write until the caller commits.
@@ -125,7 +121,12 @@ class IdentityRegistry:
         so two new identical copies cannot race to claim one historical ID.
         """
         original = self.load() if original is None else original
-        data = deepcopy(original)
+        if not isinstance(original, _RegistryData):
+            current = self.load()
+            if current != original:
+                raise guard.Changed('Library identity registry changed. Refresh again.')
+            original = current
+        data = _RegistryData(deepcopy(dict(original)), original.source)
         records = data["files"]
         by_path = {}
         for identity, record in records.items():
@@ -192,5 +193,7 @@ class IdentityRegistry:
         return unique, data
 
     def commit(self, data):
+        if not isinstance(data, _RegistryData) or data.source.path != self.path.absolute():
+            raise ValueError('Expected a scan of this Library identity registry.')
         if data != self.load():
-            atomic_json(self.path, data)
+            write_store(data.source, data)

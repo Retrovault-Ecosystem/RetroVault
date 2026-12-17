@@ -1,5 +1,11 @@
 # RetroVault
 
+**Application status · 16 December 2026.** [Managed Libretro](docs/managed_libretro.md)
+is available for NES and SNES in regular RetroVault. Existing console preferences
+are retained. New profiles default to RetroArch. Core acquisition requires an
+explicit user action. See [application safeguards and verification](docs/project_audit_2026_11_02.md#concurrent-changes)
+for the current audit, including the remaining distribution decisions.
+
 Current roadmap: **USQE — Usability, Scale and Qualified Expansion**.
 **Milestones #1–#9 complete; #10 complete; #11 complete; #12 complete.** See [USQE roadmap](docs/usability_scale_qualified_expansion_roadmap.md) and [decision baseline](docs/usqe_milestone1_decisions.md).
 See the [Milestone #10 qualification record](docs/usqe_milestone10_sustained_sessions.md): five ten-minute sessions and fresh recovery checks accepted; **2,489 RetroVault / 407 RVDB tests passed**.
@@ -50,6 +56,7 @@ Built around RetroArch, ES-DE, and the Linux gaming ecosystem, RetroVault provid
 - Game filtering
 - Favorites
 - Artwork support
+- [Save backups and recovery](docs/configuration_startup.md#saves-and-recovery) for individual cartridge editions
 
 ## RetroArch Integration
 
@@ -58,6 +65,10 @@ Built around RetroArch, ES-DE, and the Linux gaming ecosystem, RetroVault provid
 - System profiles
 - Shader support
 - Overlay support
+
+For direct NES and SNES play, open [Settings → Managed Libretro](docs/managed_libretro.md)
+in RetroVault. RetroArch remains the default. The optional backend uses a
+separate worker per game and shares compatible cores and saves with the Desktop Trial.
 
 ## Customization
 
@@ -76,7 +87,7 @@ Future support:
 
 RetroVault is currently under active development.
 
-Current milestone:
+Historical original-roadmap checkpoint (superseded by the USQE status above):
 
 **Milestone #13 — Standalone emulators — COMPLETE AND CLOSED.**
 
@@ -134,3 +145,16 @@ python3 -m venv .venv
 Install `requirements-dev.txt` for tests and artwork tooling. Fresh defaults do not
 scan personal ROM directories. Configure sources, cores and RetroArch in Settings.
 An absolute path to `app.py` can be launched from another working directory.
+
+For an offline application regression run using the existing development environment
+and the approved RVDB bundle:
+
+```sh
+python3 -B scripts/audit_regression.py /absolute/path/to/retrovault --suite application
+```
+
+The runner retains a receipt, test results, logs and disposable profiles. It uses
+Qt offscreen and an environment allowlist. Review the tests before running them.
+The [manual regression workflow](.github/workflows/regression.yml) also checks
+the pinned RVDB producer. [Scope and limits](docs/project_audit_2026_11_02.md#regression-enforcement)
+include the separately qualified Linux and VM fixtures.

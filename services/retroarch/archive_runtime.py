@@ -1,9 +1,104 @@
 
-from config.paths import runtime_directory
+from dataclasses import dataclass
 import hashlib
-import shutil
-import subprocess
+import os
 from pathlib import Path
+import re
+import selectors
+import shutil
+import stat
+import subprocess
+import tempfile
+from time import monotonic
+from zlib import crc32
+
+from config.paths import runtime_directory
+
+
+_MAX_LIST_BYTES = 4 * 1024 * 1024
+_MAX_MEMBERS = 8192
+_MAX_RECORD_BYTES = 16 * 1024
+_MAX_CARTRIDGE = 128 * 1024 * 1024
+_MAX_DISC = 16 * 1024**3
+_BLOCK = 64 * 1024
+_LIST_SECONDS = 30
+_EXTRACT_SECONDS = 120
+
+
+def _signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _regular_opener(name, flags):
+    return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+@dataclass(frozen=True)
+class _Member:
+    size: int
+    crc: int | None
+
+    def matches(self, count, checksum):
+        return count == self.size and (self.crc is None or checksum == self.crc)
+
+    def cached(self, path):
+        """An old, interrupted extraction may have left a nonempty prefix."""
+        if path.is_symlink():
+            raise ValueError('The archive cache contains a symbolic link.')
+        if not path.exists():
+            return False
+        if not path.is_file():
+            raise ValueError('The cached game is not a regular file.')
+        if self.crc is None or path.stat().st_size != self.size:
+            return False
+        with open(path, 'rb', opener=_regular_opener) as handle:
+            before = os.fstat(handle.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size != self.size:
+                return False
+            checksum = count = 0
+            while count < self.size:
+                block = handle.read(min(_BLOCK, self.size - count))
+                if not block:
+                    return False
+                count += len(block)
+                checksum = crc32(block, checksum)
+            return self.matches(count, checksum) and _signature(before) == _signature(path.lstat())
+
+
+def _read_output(process, maximum, write, timeout, control):
+    """Bound both streamed bytes and time, including exit after stdout closes."""
+    deadline = monotonic() + timeout
+
+    def remaining():
+        if control is not None:
+            control.check()
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError('Reading the selected archive timed out.')
+        return min(left, .1) if control is not None else left
+
+    count = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            if not selector.select(remaining()):
+                continue
+            chunk = os.read(process.stdout.fileno(), min(_BLOCK, maximum - count + 1))
+            if not chunk:
+                break
+            count += len(chunk)
+            if count > maximum:
+                raise ValueError('7-Zip exceeded the listing or selected file size.')
+            write(chunk)
+    while True:
+        try:
+            status = process.wait(timeout=remaining())
+        except subprocess.TimeoutExpired:
+            continue
+        remaining()
+        if status:
+            raise ValueError(f'7-Zip could not read this archive (exit {status}).')
+        return count
 
 
 class ArchiveRuntime:
@@ -81,17 +176,7 @@ class ArchiveRuntime:
             source, **({"control": control} if control is not None else {})
         )
 
-        return [
-            member
-            for member in members
-            if (
-                self._member_is_safe(member)
-                and Path(member)
-                .suffix
-                .lower()
-                in self.PLAYABLE_EXTENSIONS
-            )
-        ]
+        return [member for member in members if self.playable_name(member)]
 
     def preferred_member(self, rom, *, control=None):
         source = (
@@ -139,21 +224,10 @@ class ArchiveRuntime:
                 "7-Zip executable was not found."
             )
 
-        members = self._list_members(
-            source
-        )
+        signature = _signature(source.stat())
+        members = self._list_members(source)
 
-        playable = [
-            member
-            for member in members
-            if (
-                self._member_is_safe(member)
-                and Path(member)
-                .suffix
-                .lower()
-                in self.PLAYABLE_EXTENSIONS
-            )
-        ]
+        playable = [member for member in members if self.playable_name(member)]
 
         if not playable:
             raise ValueError(
@@ -181,129 +255,119 @@ class ArchiveRuntime:
                 playable,
             )
 
-        destination = self._destination(
-            source
-        )
+        entry = members[member]
+        path = self._destination(source) / member
+        # Keep the existing runtime path and edition identity. Never let the
+        # extractor choose a destination or populate sibling files.
+        if any(parent.is_symlink() for parent in path.parents):
+            raise ValueError('The archive cache contains a symbolic link.')
+        if entry.cached(path):
+            self._check_source(source, signature)
+            return str(path.absolute())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._extract(source, signature, member, entry, path)
+        return str(path.absolute())
 
-        extracted = (
-            destination
-            / member
-        )
+    @staticmethod
+    def _check_source(source, signature):
+        if _signature(source.stat()) != signature:
+            raise ValueError('Archive changed while preparing the game. Select it again.')
 
-        if (
-            extracted.is_file()
-            and extracted.stat().st_size > 0
-        ):
-            return str(
-                extracted.resolve()
-            )
+    def _extract(self, source, signature, member, entry, path):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.rom-', delete=False) as handle:
+                temporary = Path(handle.name)
+                checksum = 0
 
-        destination.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+                def write(chunk):
+                    nonlocal checksum
+                    handle.write(chunk)
+                    checksum = crc32(chunk, checksum)
 
-        result = subprocess.run(
-            [
-                self.executable,
-                "x",
-                "-y",
-                f"-o{destination}",
-                str(source),
-                member,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
+                count = self._stream(source, ['x', '-so', '-i!' + member], entry.size,
+                                     write, _EXTRACT_SECONDS)
+                if not entry.matches(count, checksum):
+                    raise ValueError('The extracted game does not match its archive entry.')
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._check_source(source, signature)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
-        if result.returncode != 0:
-            raise ValueError(
-                "Unable to extract archive "
-                f"{source.name}: "
-                f"{result.stderr.strip() or result.stdout.strip()}"
-            )
-
-        if (
-            not extracted.is_file()
-            or extracted.stat().st_size <= 0
-        ):
-            raise ValueError(
-                "Archive extraction did not produce "
-                f"the expected ROM: {member}"
-            )
-
-        return str(
-            extracted.resolve()
-        )
-
-    def _list_members(self, source, *, control=None):
-        command = [self.executable, "l", "-slt", str(source)]
-        if control is None:
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, check=False)
-        else:
-            from time import monotonic
-            control.report('Inspecting archive')
-            # Only this discovery-owned listing child is cancellable. Launch-time
-            # extraction and emulator process ownership are unchanged.
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = monotonic() + 30
+    def _stream(self, source, arguments, maximum, write, timeout, control=None):
+        # The pinned descriptor is the only archive input. Select member names
+        # literally (including '?', '*' and leading '@' or '-') on Linux.
+        with open(source, 'rb', opener=_regular_opener) as archive:
+            info = os.fstat(archive.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_DISC:
+                raise ValueError('Use a nonempty 7z file of at most 16 GiB.')
+            fd = archive.fileno()
+            command = [self.executable, *arguments, '-t7z', '-spd', '-ssc', '-r-', '-mmt=1',
+                       '-bd', '-sccUTF-8', '--', f'/proc/self/fd/{fd}']
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, pass_fds=(fd,))
             try:
-                while True:
-                    control.check()
-                    if monotonic() >= deadline:
-                        raise TimeoutError(f'Archive inspection timed out: {source.name}')
-                    try:
-                        stdout, stderr = process.communicate(timeout=.1)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-                result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                with process.stdout:
+                    count = _read_output(process, maximum, write, timeout, control)
             finally:
                 if process.poll() is None:
-                    process.terminate()
+                    process.kill()
                     try:
-                        process.communicate(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.communicate()
-                for pipe in (process.stdout, process.stderr):
-                    if pipe is not None:
-                        pipe.close()
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired as exc:
+                        raise TimeoutError('Could not confirm 7-Zip shutdown.') from exc
+            self._check_source(source, _signature(info))
+            return count
 
-        if result.returncode != 0:
-            raise ValueError(
-                "Unable to inspect archive "
-                f"{source.name}: "
-                f"{result.stderr.strip() or result.stdout.strip()}"
-            )
+    def _list_members(self, source, *, control=None):
+        if control is not None:
+            control.check()
+            control.report('Inspecting archive')
+        raw = bytearray()
+        self._stream(source, ['l', '-ba', '-slt'], _MAX_LIST_BYTES,
+                     raw.extend, _LIST_SECONDS, control)
+        return self._parse_members(raw.decode('utf-8'))
 
-        members = []
-
-        for line in result.stdout.splitlines():
-            if not line.startswith("Path = "):
+    @classmethod
+    def _parse_members(cls, listing):
+        """Keep exact names and integrity fields from the same bounded listing."""
+        members = {}
+        seen = set()
+        if not listing.strip():
+            return members
+        for record in listing.strip('\n').split('\n\n', _MAX_MEMBERS):
+            if len(record) > _MAX_RECORD_BYTES or len(record.encode('utf-8')) > _MAX_RECORD_BYTES:
+                raise ValueError('7-Zip member metadata is too large.')
+            fields = {}
+            for line in record.split('\n'):
+                key, sep, value = line.partition(' = ')
+                if not sep or key in fields:
+                    raise ValueError('Malformed 7-Zip file listing.')
+                fields[key] = value
+            name = fields.get('Path', '')
+            if not name or name in seen or len(seen) >= _MAX_MEMBERS:
+                raise ValueError('Missing, duplicate or excessive 7-Zip entries.')
+            seen.add(name)
+            extension = Path(name).suffix.lower()
+            if extension not in cls.PLAYABLE_EXTENSIONS or not cls._member_is_safe(name):
                 continue
-
-            value = line[
-                len("Path = "):
-            ].strip()
-
-            if not value:
+            attributes = fields.get('Attributes', '')
+            if (fields.get('Encrypted') != '-' or fields.get('Folder', '-') != '-'
+                    or 'Symbolic Link' in fields or 'Hard Link' in fields
+                    or not re.fullmatch(r'[A-Z_]*(?: -[rwxStTs-]{9})?', attributes)
+                    or 'D' in attributes.partition(' ')[0]):
                 continue
-
-            members.append(
-                value
-            )
-
-        source_text = str(source)
-
-        return [
-            member
-            for member in members
-            if member != source_text
-        ]
+            size, crc = fields.get('Size', ''), fields.get('CRC', '')
+            if (not re.fullmatch('[0-9]{1,11}', size)
+                    or (crc and not re.fullmatch('[0-9A-Fa-f]{8}', crc))):
+                raise ValueError('Invalid 7-Zip member size or checksum.')
+            maximum = _MAX_DISC if extension in ('.iso', '.chd', '.bin') else _MAX_CARTRIDGE
+            if 0 < int(size) <= maximum:
+                members[name] = _Member(int(size), int(crc, 16) if crc else None)
+        return members
 
     @staticmethod
     def _member_is_safe(member):
@@ -321,30 +385,17 @@ class ArchiveRuntime:
 
         value = member.strip()
 
-        if not value:
+        if not value or value != member or '\\' in value or any(ord(c) < 32 for c in value):
             return False
 
-        normalized = value.replace("\\", "/")
-
-        if normalized.startswith("/"):
+        if len(value) >= 2 and value[0].isalpha() and value[1] == ":":
             return False
 
-        if normalized.startswith("//"):
-            return False
+        return all(part not in ('', '.', '..') for part in value.split('/'))
 
-        if (
-            len(normalized) >= 2
-            and normalized[0].isalpha()
-            and normalized[1] == ":"
-        ):
-            return False
-
-        parts = normalized.split("/")
-
-        if any(part == ".." for part in parts):
-            return False
-
-        return True
+    @classmethod
+    def playable_name(cls, member):
+        return cls._member_is_safe(member) and Path(member).suffix.lower() in cls.PLAYABLE_EXTENSIONS
 
     def preferred_from_members(
         self,
@@ -361,17 +412,7 @@ class ArchiveRuntime:
         """
         source = Path(rom).expanduser().resolve()
 
-        playable = [
-            member
-            for member in members
-            if self._member_is_safe(member)
-            and (
-                Path(member)
-                .suffix
-                .lower()
-                in self.PLAYABLE_EXTENSIONS
-            )
-        ]
+        playable = [member for member in members if self.playable_name(member)]
 
         if not playable:
             return ""

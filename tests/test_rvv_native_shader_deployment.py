@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from services import file_guard as guard
+
 from services.presentation.native_shader_deployment import (
     NativeShaderDeploymentService,
 )
@@ -443,8 +445,6 @@ def test_shader_deployment_does_not_clone_unrelated_shader_tree(
         )
 
     monkeypatch.setattr(
-        "services.presentation."
-        "native_shader_deployment."
         "shutil.copytree",
         reject_copytree,
     )
@@ -484,6 +484,7 @@ def test_shader_deployment_rolls_back_only_touched_targets(
     for relative in plan.relative_files:
         destination = (
             service.shader_root
+            / "retrovault"
             / relative
         )
 
@@ -521,44 +522,18 @@ def test_shader_deployment_rolls_back_only_touched_targets(
         b"unrelated"
     )
 
-    real_replace = (
-        __import__("os").replace
-    )
+    real_rename = guard.rename
+    calls = 0
 
-    calls = {
-        "count": 0,
-    }
+    def failing_replace(src_fd, source, dst_fd, target, flags):
+        nonlocal calls
+        if source.startswith(".retrovault-shader-staging-"):
+            calls += 1
+            if calls == 2:
+                raise OSError("injected deployment failure")
+        return real_rename(src_fd, source, dst_fd, target, flags)
 
-    def failing_replace(
-        source,
-        destination,
-    ):
-        source_path = Path(
-            source
-        )
-
-        if (
-            ".retrovault-shader-staging-"
-            in source_path.as_posix()
-        ):
-            calls["count"] += 1
-
-            if calls["count"] == 2:
-                raise OSError(
-                    "injected deployment failure"
-                )
-
-        return real_replace(
-            source,
-            destination,
-        )
-
-    monkeypatch.setattr(
-        "services.presentation."
-        "native_shader_deployment."
-        "os.replace",
-        failing_replace,
-    )
+    monkeypatch.setattr(guard, "rename", failing_replace)
 
     with pytest.raises(
         OSError,
@@ -573,6 +548,7 @@ def test_shader_deployment_rolls_back_only_touched_targets(
     ):
         assert (
             service.shader_root
+            / "retrovault"
             / relative
         ).read_bytes() == payload
 
@@ -874,3 +850,72 @@ def test_shader_deploy_writes_only_to_retrovault_namespace(
         / "classic"
         / "pass.slang"
     ).exists()
+
+
+def _files_for_race(root):
+    service, asset = _synthetic_shader_service(
+        root, parent_text='shader0 = "pass.slang"\n', shader_text="void main() {}\n"
+    )
+    plan = service.plan(asset)
+    files = [service.shader_root / "retrovault" / p for p in plan.relative_files]
+    return service, asset, files
+
+
+@pytest.mark.parametrize("label", ["backup", "staging"])
+def test_previous_shader_attempt_never_cleaned_by_a_new_run(tmp_path, label):
+    service, asset, files = _files_for_race(tmp_path)
+    folder = service.shader_root.parent / f".retrovault-shader-{label}-{asset.id}"
+    folder.mkdir()
+    (folder / "survivor").write_bytes(b"keep")
+    with pytest.raises(guard.Changed):
+        service.deploy(asset)
+    assert (folder / "survivor").read_bytes() == b"keep"
+    assert not any(f.exists() for f in files)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_shader_rollback_preserves_a_later_writer(tmp_path, monkeypatch, existing):
+    service, asset, (first, second) = _files_for_race(tmp_path)
+    first.parent.mkdir(parents=True)
+    if existing:
+        first.write_bytes(b"old")
+    second.write_bytes(b"untouched")
+    rename = guard.rename
+
+    def race(src_fd, name, dst_fd, target, flags):
+        if name.startswith(".retrovault-shader-staging-") and target == second.name:
+            first.write_bytes(b"concurrent")
+            raise OSError("simulated write failure")
+        return rename(src_fd, name, dst_fd, target, flags)
+
+    monkeypatch.setattr(guard, "rename", race)
+    with pytest.raises(guard.PublicationUncertain, match="Incomplete shader rollback") as trouble:
+        service.deploy(asset)
+    assert "simulated write failure" in str(trouble.value.__cause__)
+    assert first.read_bytes() == b"concurrent"
+    assert second.read_bytes() == b"untouched"
+    kept = service.shader_root.parent / f".retrovault-shader-backup-{asset.id}"
+    assert (kept / "audit" / second.name).read_bytes() == b"untouched"
+    if existing:
+        assert (kept / "audit" / first.name).read_bytes() == b"old"
+
+
+def test_shader_dependency_change_rolls_back_the_set(tmp_path, monkeypatch):
+    service, asset, (first, second) = _files_for_race(tmp_path)
+    first.parent.mkdir(parents=True)
+    second.write_bytes(b"original")
+    changed = service.plan(asset).source_files[-1]
+    rename = guard.rename
+
+    def race(src_fd, name, dst_fd, target, flags):
+        result = rename(src_fd, name, dst_fd, target, flags)
+        if name.startswith(".retrovault-shader-staging-") and target == second.name:
+            changed.write_bytes(b"changed")
+        return result
+
+    monkeypatch.setattr(guard, "rename", race)
+    with pytest.raises(guard.Changed):
+        service.deploy(asset)
+    assert not first.exists()
+    assert second.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".retrovault-shader-*"))

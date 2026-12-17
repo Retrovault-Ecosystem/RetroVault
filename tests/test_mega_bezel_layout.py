@@ -305,29 +305,26 @@ def test_layout_failure_rolls_back(
         shaders,
     )
 
-    real_move = shutil.move
+    real_move = organizer_module.guard.rename
     calls = 0
 
     def failing_move(
-        source_name,
-        destination_name,
+        src_fd, source_name, dst_fd, destination_name, flags,
     ):
         nonlocal calls
-        calls += 1
+        if src_fd != dst_fd:
+            calls += 1
 
-        if calls == 2:
+        if src_fd != dst_fd and calls == 2:
             raise OSError(
                 "simulated failure"
             )
 
-        return real_move(
-            source_name,
-            destination_name,
-        )
+        return real_move(src_fd, source_name, dst_fd, destination_name, flags)
 
     monkeypatch.setattr(
-        organizer_module.shutil,
-        "move",
+        organizer_module.guard,
+        "rename",
         failing_move,
     )
 

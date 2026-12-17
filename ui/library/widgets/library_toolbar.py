@@ -9,9 +9,21 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
 )
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 
 from ui.library.widgets.view_selector import ViewSelector
+
+
+class _ScanStatus(QLabel):
+    changed = pyqtSignal()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+        self.changed.emit()
+
+    def clear(self):
+        self.setText("")
 
 
 class LibraryToolbar(QWidget):
@@ -47,6 +59,7 @@ class LibraryToolbar(QWidget):
         # desktop Library composition. Neither row depends on the
         # full application width because the sidebar and details
         # pane reduce the Library client's usable width.
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout()
 
         self.primary_row = QHBoxLayout()
@@ -72,6 +85,9 @@ class LibraryToolbar(QWidget):
         )
 
         self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Search games")
+        self.search.setToolTip("Find games by title  ·  Ctrl+F")
 
         self.search.setPlaceholderText(
             "Search games..."
@@ -118,15 +134,19 @@ class LibraryToolbar(QWidget):
             ]
         )
 
-        self.system_filter.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
-        )
+        self.system_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.system_filter.setMinimumContentsLength(9)
+        self.system_filter.setMaximumWidth(245)
+        self.system_filter.setAccessibleName('Filter by system')
+        self.system_filter.currentTextChanged.connect(self.system_filter.setToolTip)
 
         self.system_filter.currentTextChanged.connect(
             self.system_changed.emit
         )
 
         self.sort = QComboBox()
+        self.sort.setAccessibleName("Sort games by")
+        self.sort.setToolTip("Sort by title or release year. Recently Played uses your play history.")
 
         self.sort.addItems(
             [
@@ -195,8 +215,13 @@ class LibraryToolbar(QWidget):
 
         self.cancel_discovery_button = QPushButton('Cancel scan')
         self.cancel_discovery_button.setEnabled(False)
+        self.cancel_discovery_button.hide()
+        self.bulk_import_button.setToolTip("Add games from a folder. Your game files stay where they are.")
+        self.random_button.setToolTip("Pick a game from the current results without launching it.")
+        self.refresh_button.setToolTip("Scan your saved game folders for changes.")
         self.cancel_discovery_button.clicked.connect(self.cancel_discovery_requested.emit)
-        self.refresh_status = QLabel()
+        self.refresh_status = _ScanStatus()
+        self.refresh_status.setTextFormat(Qt.TextFormat.PlainText)
         self.refresh_status.setWordWrap(True)
 
         self.refresh_status.setObjectName(
@@ -208,7 +233,7 @@ class LibraryToolbar(QWidget):
         )
 
         self.refresh_status.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred,
         )
 
@@ -262,13 +287,6 @@ class LibraryToolbar(QWidget):
             self.bulk_import_button
         )
 
-        self.secondary_row.addWidget(self.cancel_discovery_button)
-
-        self.secondary_row.addWidget(
-            self.refresh_status,
-            1,
-        )
-
         layout.addLayout(
             self.primary_row
         )
@@ -276,10 +294,41 @@ class LibraryToolbar(QWidget):
         layout.addLayout(
             self.secondary_row
         )
+        self.secondary_row.addWidget(self.refresh_status, 1)
+        self.feedback = QHBoxLayout()
+        self.feedback.addWidget(self.cancel_discovery_button)
+        layout.addLayout(self.feedback)
+        self.refresh_status.changed.connect(self._fit_status)
 
         self.setLayout(
             layout
         )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_status()
+
+    def set_scanning(self, busy):
+        self.cancel_discovery_button.setVisible(busy)
+        self._fit_status()
+
+    def _fit_status(self):
+        # A scan or a long failure message gets a full row. Keep the controls
+        # stable and never let the name of a file enlarge the main window.
+        label = self.refresh_status
+        text = label.text()
+        available = self.width() - self.secondary_row.minimumSize().width() - 36
+        separate = (not self.cancel_discovery_button.isHidden() or
+                    (text and ('\n' in text or label.fontMetrics().horizontalAdvance(text) > available)))
+        label.setMaximumHeight(4 * label.fontMetrics().lineSpacing() + 8)
+        if separate and self.feedback.indexOf(label) < 0:
+            self.secondary_row.removeWidget(label)
+            self.secondary_row.addStretch(1)
+            self.feedback.insertWidget(0, label, 1)
+        elif not separate and self.feedback.indexOf(label) >= 0:
+            self.feedback.removeWidget(label)
+            self.secondary_row.takeAt(self.secondary_row.count() - 1)
+            self.secondary_row.addWidget(label, 1)
 
     def _favorites_toggled(
         self,

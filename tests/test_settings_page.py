@@ -2399,11 +2399,16 @@ def test_restore_default_paths_recalculates_field_widths(
         ),
     )
 
+    # Keep this resize test below saturation even under long CI/evidence roots.
+    # The production maximum-width contract has separate coverage.
+    page.PATH_EDITOR_MAX_WIDTH = max(
+        page.PATH_EDITOR_MAX_WIDTH,
+        page.library_path_edit.fontMetrics().horizontalAdvance(str(library)) + 500,
+    )
+
     page.library_path_edit.setText(
         (
-            "/this/is/a/very/long/path/"
-            "temporarily/entered/by/the/user/"
-            "before/restoring/defaults"
+            str(library) + "/temporarily-entered/" * 20
         )
     )
 

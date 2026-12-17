@@ -1,6 +1,13 @@
 from controllers.game_launch_controller import GameLaunchController
+from services.media_paks import CONSOLES, find_movie, movie_folder
+from ui.widgets.media_preview import MoviePreview
+from ui.library.widgets.game_card import CoverLabel, short_system
+from services.emulators.models import DIRECT, RETROARCH, SNES9X, STANDALONE_NOTICE, selected_backend
+from services.libretro_runtime.core_profiles import core_profile_for
+from services.presentation.hardware_state import HardwareRuntimeState
 from PyQt6.QtWidgets import (
     QWidget,
+    QFrame,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -12,9 +19,9 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QPixmap, QPainter
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 
 from pathlib import Path
 
@@ -28,6 +35,8 @@ from ui.library.widgets.cheat_studio import CheatStudio
 from services.rvdb import RVDBError
 from ui.library.widgets.presentation_studio import PresentationStudio
 
+
+_MANAGED_SAVE_NOTE = 'In-game saves are separate from RetroArch. Save states are available while playing.'
 
 
 class _GameDetailsScrollContent(QWidget):
@@ -44,7 +53,130 @@ class _GameDetailsScrollContent(QWidget):
         return hint
 
 
+class _BarText(QLabel):
+    def __init__(self, role):
+        super().__init__()
+        self.setObjectName(role)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def display(self, text):
+        if self.text() != text:
+            self.setText(text)
+            self.setToolTip(text)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter,
+                             self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width()))
+
+
+class _PlayBar(QFrame):
+    """Present the existing actions. Launch, state and exit handling stay in GameDetails."""
+
+    def __init__(self, details):
+        super().__init__()
+        self.setObjectName("PlayBar")
+        self.details = details
+        self.filtered = False
+        self._running = False
+        row = QHBoxLayout(self)
+        row.setContentsMargins(15, 11, 12, 11)
+        row.setSpacing(8)
+        labels = QVBoxLayout()
+        labels.setSpacing(3)
+        self.title = _BarText("PlayingTitle")
+        self.hint = _BarText("PlayingHint")
+        labels.addWidget(self.title)
+        labels.addWidget(self.hint)
+        row.addLayout(labels, 1)
+        self.info = QPushButton("Game info")
+        self.info.setObjectName("GameInfoAction")
+        self.info.setToolTip("Show artwork, movie, description, favorites and game settings.")
+        self.info.setCheckable(True)
+        self.info.toggled.connect(self._show_info)
+        row.addWidget(self.info)
+        for button in (details.save_button, details.stop_button, details.launch_button):
+            row.addWidget(button)
+        details.setMinimumWidth(320)
+        details.setMaximumWidth(410)
+        details.hide()
+        self.sync()
+
+    def _show_info(self, visible):
+        self.info.setText("Close info" if visible else "Game info")
+        self.details.setVisible(visible)
+        if visible:
+            self.details.refresh_movie()
+
+    def open_info(self):
+        if self.info.isEnabled():
+            self.info.setChecked(True)
+
+    def sync(self, running=None):
+        if running is not None:
+            self._running = running
+        details = self.details
+        game = details.current_game
+        active = game is not None and not self.filtered
+        self.info.setEnabled(active)
+        if not active:
+            self.info.setChecked(False)
+        details.launch_button.setVisible(active and not self._running)
+        details.stop_button.setVisible(self._running)
+        details.save_button.setVisible(active and (not self._running or details.save_button.isEnabled()))
+        self.info.setVisible(active)
+        if not active:
+            if self._running:
+                self.title.display("Game in progress")
+                self.hint.display("Close the running game before starting another one.")
+            elif self.filtered and game is not None:
+                self.title.display("Select a game in these results")
+                self.hint.display("Your previous selection is outside the current filters.")
+            else:
+                self.title.display("Choose a game")
+                self.hint.display("Select a title to play or open Game info.")
+            return
+        self.title.display(str(game.name))
+        backend = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch', SNES9X: 'Snes9x'}.get(
+            details._backend, 'Check emulator settings')
+        text = details.launch_status.text()
+        if text and text != "Ready when you are.":
+            self.hint.display(text)
+        else:
+            self.hint.display("  ·  ".join(filter(None, (short_system(game), str(game.year or ''), backend))))
+
+
 class GameDetails(QWidget):
+    selection_changed = pyqtSignal(object)
+    movies_requested = pyqtSignal(object)
+    play_bar = None
+
+    def create_play_bar(self):
+        if self.play_bar is None:
+            self.play_bar = _PlayBar(self)
+            # The narrow inspector puts everyday actions first. Keep the
+            # complete RVDB record available without repeating it up front.
+            self.summary = QLabel()
+            self.summary.setObjectName('LibraryInspectorSummary')
+            self.summary.setWordWrap(True)
+            self.summary.setTextFormat(Qt.TextFormat.PlainText)
+            self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.expand_profile = QPushButton()
+            self.expand_profile.setCheckable(True)
+            self.expand_profile.setToolTip('Show game information, the emulator and the original RVDB details.')
+            self.expand_profile.toggled.connect(self._show_profile)
+            self._show_profile(False)
+            for i, control in enumerate((self.summary, self.favorite_button, self.collection_button,
+                                         self.movie_options, self.expand_profile), start=1):
+                self._info_layout.insertWidget(i, control)
+        return self.play_bar
+
+    def _show_profile(self, show):
+        self.expand_profile.setText('Hide full profile' if show else 'Show full profile')
+        self.metadata.setVisible(show)
+        self.description.setVisible(show)
 
 
     def __init__(
@@ -182,10 +314,7 @@ class GameDetails(QWidget):
 
 
 
-        self.cover = QLabel(
-            "🎮"
-        )
-
+        self.cover = CoverLabel("🎮")
         self.cover.setObjectName(
             "LibraryDetailsCover"
         )
@@ -221,6 +350,7 @@ class GameDetails(QWidget):
 
 
         info = QVBoxLayout()
+        self._info_layout = info
 
 
         self.title = QLabel(
@@ -307,6 +437,24 @@ class GameDetails(QWidget):
 
 
 
+        self._movie_preferences = None
+        self._movie = None
+        self._movie_config = {}
+        self.movie_button = QPushButton("Watch preview")
+        self.movie_button.setObjectName("LibraryWatchMovie")
+        self.movie_button.clicked.connect(self._watch_movie)
+        self.movie_button.hide()
+        main.insertWidget(0, self.movie_button)
+        self.movie_options = QPushButton('Movie options…', self)
+        self.movie_options.setToolTip('Link one gameplay clip or a folder of short videos. Nothing downloads automatically.')
+        self.movie_options.clicked.connect(self._open_movies)
+        self.movie_options.hide()
+        self.movie_message = QLabel()
+        self.movie_message.setTextFormat(Qt.TextFormat.PlainText)
+        self.movie_message.setWordWrap(True)
+        self.movie_message.hide()
+        main.insertWidget(1, self.movie_message)
+
         self.profile = QLabel(
             "Launch Profile"
         )
@@ -319,6 +467,12 @@ class GameDetails(QWidget):
         main.addWidget(
             self.profile
         )
+
+        self.backend_note = QLabel()
+        self.backend_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.backend_note.setWordWrap(True)
+        self.backend_note.hide()
+        main.addWidget(self.backend_note)
 
 
 
@@ -408,11 +562,17 @@ class GameDetails(QWidget):
         )
 
         self.save_button = QPushButton('Saves and recovery…')
+        self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.manage_saves)
         main.addWidget(self.save_button)
 
 
         self._launch_session_active = False
+        self._managed_launch = False
+        self._backend = RETROARCH
+        self._stopping_owner = None
+        self._follow_session = True
+        self._metadata_tail = []
 
         self.launch_status = QLabel(
             "Ready when you are."
@@ -422,6 +582,7 @@ class GameDetails(QWidget):
             "LibraryLaunchStatus"
         )
 
+        self.launch_status.setTextFormat(Qt.TextFormat.PlainText)
         self.launch_status.setWordWrap(
             True
         )
@@ -493,23 +654,23 @@ class GameDetails(QWidget):
         )
 
         self.current_game = game
+        if self.play_bar is not None:
+            if selection_changed:
+                self.expand_profile.setChecked(False)
+            facts = '  ·  '.join(filter(None, (short_system(game), str(game.year or ''), str(game.genre or ''))))
+            story = ' '.join(str(getattr(game, 'description', '') or '').split())
+            if len(story) > 200:
+                story = story[:200].rsplit(' ', 1)[0] + '…'
+            self.summary.setText(facts + ('\n\n' + story if story else ''))
+        self.refresh_movie()
 
         if selection_changed:
             self._launch_session_active = False
-
-            if self._process_session_running():
-                self._set_launch_status(
-                    "Another game session is running."
-                )
-            else:
-                self._set_launch_status(
-                    "Ready when you are."
-                )
+            self._managed_launch = False
+            self._follow_session = True
 
         self._refresh_favorite_button()
         self._refresh_collection_button()
-        self._refresh_launch_button()
-
         self._refresh_cover()
 
 
@@ -518,10 +679,7 @@ class GameDetails(QWidget):
         )
 
 
-        metadata_lines = [
-            f"System: {game.platform}",
-            f"Core: {game.core}",
-        ]
+        self._metadata_tail = []
 
         rvdb_platform_id = getattr(
             game,
@@ -556,7 +714,7 @@ class GameDetails(QWidget):
                 or rvdb_platform_id
             )
 
-            metadata_lines.extend(
+            self._metadata_tail.extend(
                 [
                     "",
                     "RVDB Platform:",
@@ -576,18 +734,10 @@ class GameDetails(QWidget):
                 None,
                 "",
             ):
-                metadata_lines.append(
+                self._metadata_tail.append(
                     "Platform Release: "
                     f"{release_year}"
                 )
-
-        self.metadata.setText(
-            "\n".join(
-                metadata_lines
-            )
-        )
-
-
 
         profile_lines = [
             game.name,
@@ -740,16 +890,128 @@ class GameDetails(QWidget):
             )
         )
 
-        self.presentation_studio.set_game(
-            self.current_game
-        )
+        self.refresh_backend()
 
         self._reset_details_scroll_position()
+        self.selection_changed.emit(game)
+
+    def refresh_backend(self):
+        """Refresh the selection after a settings change without disturbing the session."""
+        game = self.current_game
+        platform = getattr(game, 'rvdb_platform_id', '')
+        note = ''
+        try:
+            self._backend = (selected_backend(self.launch_controller.config_loader.load(), platform)
+                             if game is not None else RETROARCH)
+        except (OSError, ValueError) as exc:
+            self._backend = None
+            note = f'Unable to read emulator settings. {exc}'
+
+        direct = self._backend == DIRECT
+        core = getattr(game, 'core', '')
+        if direct:
+            profile = core_profile_for(platform)
+            core = profile.library_name
+            self.launch_button.setText('▶ Launch with Managed Libretro')
+            self.launch_button.setToolTip(f'Play with {core} without starting RetroArch')
+            note = self._direct_guidance(profile)
+        elif self._backend == SNES9X:
+            self.launch_button.setText('▶ Launch with Snes9x')
+            self.launch_button.setToolTip(STANDALONE_NOTICE)
+        else:
+            self.launch_button.setText('▶ Launch Game')
+            self.launch_button.setToolTip(note or 'Launch with RetroArch')
+
+        if game is not None:
+            lines = [f'System: {game.platform}', f'Core: {core}']
+            self.metadata.setText('\n'.join(lines + self._metadata_tail))
+        self.profile.setText('Managed Libretro' if direct else 'Launch Profile')
+        self.backend_note.setText(note)
+        self.backend_note.setVisible(bool(note))
+        # Presentation Studio describes the RetroArch stack. Keep those settings intact.
+        self.presentation_studio.setVisible(not direct)
+        self.presentation_studio.set_game(None if direct else game)
+        self._refresh_launch_button()
+
+    def _direct_guidance(self, profile):
+        if self._managed_running(selected=True):
+            return _MANAGED_SAVE_NOTE
+        variants = GameEditionLauncher.variants_for_game(self.current_game)
+        suffixes = {Path(str(v.get('rom') or '')).suffix.lower() for v in variants
+                    if isinstance(v, dict) and v.get('local_file_id')}
+        archived = '.7z' in suffixes and getattr(self.launcher, 'managed_archives', False) is True
+        if not archived and suffixes.isdisjoint(profile.content_suffixes):
+            formats = ', '.join(sorted(profile.content_suffixes))
+            return f'Add a loose cartridge file ({formats}) to the Library for direct play.'
+
+        status = getattr(self.launcher, 'managed_libretro_status', None)
+        if callable(status):
+            try:
+                result = status(self.current_game.rvdb_platform_id)
+            except (OSError, RuntimeError, ValueError) as exc:
+                result = (False, str(exc))
+            if isinstance(result, tuple) and len(result) == 2 and result[0] is False:
+                message = str(result[1])
+                return message if 'settings' in message.lower() else f'{message} Check Managed Libretro in Settings.'
+        if archived:
+            return 'Choose a version if prompted. Each archived version has its own saves.'
+        return _MANAGED_SAVE_NOTE
+
+    def _open_movies(self):
+        if getattr(self.current_game, 'rvdb_platform_id', None) in CONSOLES:
+            self.movies_requested.emit(self.current_game)
+
+    def bind_movies(self, preferences):
+        self._movie_preferences = preferences
+        self.reload_movie_folders()
+
+    def reload_movie_folders(self):
+        try:
+            self._movie_config = self._movie_preferences.config()
+        except (OSError, ValueError):
+            self._movie_config = {}
+        self.refresh_movie()
+
+    def refresh_movie(self):
+        self._movie = None
+        self.movie_button.hide()
+        self.movie_options.hide()
+        self.movie_message.hide()
+        if (self.current_game is None or self._movie_preferences is None or self.play_bar is None
+                or not self.play_bar.info.isChecked()
+                or getattr(self.current_game, 'rvdb_platform_id', '') not in CONSOLES):
+            return
+        self.movie_options.show()
+        try:
+            config = self._movie_config
+            self._movie = find_movie(config, self.current_game)
+        except (OSError, ValueError) as exc:
+            self.movie_message.setText(f'Movie unavailable. {exc}')
+            self.movie_message.show()
+            return
+        if self._movie is not None:
+            self.movie_button.setToolTip(f'Play {self._movie.path.name} from this computer. No download.')
+            self.movie_button.show()
+        else:
+            if not movie_folder(config, self.current_game.rvdb_platform_id):
+                return
+            self.movie_message.setText('No matching clip. Use Movie options to link one.')
+            self.movie_message.show()
+
+    def _watch_movie(self):
+        if self._movie is None or self.current_game is None:
+            return
+        try:
+            MoviePreview(self, self.current_game.name, self._movie).play()
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            self.movie_message.setText(f'Movie unavailable. {exc}')
+            self.movie_message.show()
 
     def _refresh_cover(self):
 
         self.cover.clear()
-
+        self.cover.setToolTip("")
+        self.cover.setAccessibleName("Cover for " + str(self.current_game.name))
         artwork = getattr(
             self.current_game,
             "artwork",
@@ -774,10 +1036,7 @@ class GameDetails(QWidget):
 
                 return
 
-        self.cover.setText(
-            "🎮"
-        )
-
+        self.cover.set_missing(self.current_game)
 
     def _refresh_favorite_button(self):
 
@@ -868,6 +1127,8 @@ class GameDetails(QWidget):
     def _select_archive_member(
         self,
         rom,
+        *,
+        members=None,
     ):
         """
         Return the archive member selected for this launch.
@@ -877,12 +1138,8 @@ class GameDetails(QWidget):
         preferred member preselected. Cancelling the selector aborts
         the launch without changing durable Library identity.
         """
-        members = (
-            self.archive_runtime
-            .playable_members(
-                rom
-            )
-        )
+        if members is None:
+            members = self.archive_runtime.playable_members(rom)
 
         if not members:
             return ""
@@ -917,6 +1174,7 @@ class GameDetails(QWidget):
 
         labels = []
         label_counts = {}
+        used = set()
 
         for variant in variants:
             base_label = variant.display_name
@@ -929,19 +1187,13 @@ class GameDetails(QWidget):
                 + 1
             )
 
-            label_counts[
-                base_label
-            ] = occurrence
-
-            if occurrence == 1:
-                labels.append(
-                    base_label
-                )
-            else:
-                labels.append(
-                    f"{base_label} "
-                    f"[Variant {occurrence}]"
-                )
+            label = base_label if occurrence == 1 else f"{base_label} [Variant {occurrence}]"
+            while label in used:
+                occurrence += 1
+                label = f"{base_label} [Variant {occurrence}]"
+            label_counts[base_label] = occurrence
+            used.add(label)
+            labels.append(label)
 
         selected, accepted = (
             QInputDialog.getItem(
@@ -986,9 +1238,10 @@ class GameDetails(QWidget):
         self,
         message: str,
     ) -> None:
-        self.launch_status.setText(
-            message
-        )
+        self._follow_session = False
+        self.launch_status.setText(message)
+        if self.play_bar is not None:
+            self.play_bar.sync()
 
 
     def _process_session_running(self) -> bool:
@@ -1013,48 +1266,79 @@ class GameDetails(QWidget):
     def process_exited(
         self,
     ) -> None:
-        if not self._launch_session_active:
+        if not self._launch_session_active and self._stopping_owner is None:
             return
 
+        managed = self._managed_launch or self._stopping_owner is not None
         self._launch_session_active = False
+        self._managed_launch = False
+        self._stopping_owner = None
+        managed_error = getattr(self.launcher, 'managed_libretro_error', None) if managed else None
+        self._set_launch_status(f'Game session ended. {managed_error}' if managed_error else 'Game session ended.')
         self._refresh_launch_button()
 
-        self._set_launch_status(
-            "Game session ended."
-        )
 
-
-    def stop_game(
-        self,
-    ) -> None:
+    def stop_game(self):
         if not self._process_session_running():
             return
 
+        managed = self._managed_running()
+        if managed and self._stopping():
+            return
+        confirm = getattr(self.launcher, 'confirm_managed_exit', None)
+        if managed and callable(confirm) and confirm('library_stop', self.stop_game) is True:
+            return
+        owner = getattr(self.launcher, 'active_process', None)
         try:
             self.launch_controller.stop()
-        except (OSError, RuntimeError) as exc:
-            self._set_launch_status(
-                f"Unable to stop game: {exc}"
-            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._set_launch_status(f'Unable to stop game: {exc}')
             return
 
-        self._set_launch_status(
-            "Stopping game..."
-        )
+        if managed:
+            self._stopping_owner = owner
+        self._set_launch_status("Stopping game...")
         self._refresh_launch_button()
 
+    def _stopping(self):
+        return (getattr(self.process_lifecycle, 'state', None) is HardwareRuntimeState.STOP_REQUESTED
+                or (self._stopping_owner is not None and self._stopping_owner is self.launcher.active_process))
+
+    def _managed_running(self, *, selected=False):
+        running = getattr(self.launcher, 'managed_libretro_running', None)
+        if not callable(running):
+            return False
+        if not selected:
+            return running() is True
+        if self.current_game is None:
+            return False
+        editions = {v['local_file_id'] for v in GameEditionLauncher.variants_for_game(self.current_game)
+                    if isinstance(v, dict) and isinstance(v.get('local_file_id'), str) and v['local_file_id'].strip()}
+        return bool(editions) and running(edition_ids=editions) is True
 
     def manage_saves(self):
         if self.current_game is None:
             return
         try:
+            if self._managed_running():
+                if self._stopping() or not self._managed_running(selected=True):
+                    raise ValueError('Select the Library game that owns the running managed session.')
+                from ui.library.widgets.save_manager import ManagedSaveStates
+
+                dialog = ManagedSaveStates(self.launcher, self)
+                dialog.exec()
+                dialog.deleteLater()
+                return
+            if selected_backend(self.launch_controller.config_loader.load(),
+                                getattr(self.current_game, 'rvdb_platform_id', '')) == DIRECT:
+                raise ValueError('Launch this game with managed Libretro to use its save-state slots.')
             variant = self._select_game_edition()
             if variant is None:
                 return
             game = self._launch_target_from_variant(variant)
             from ui.library.widgets.save_manager import SaveManager
             SaveManager(game, self.launch_controller.config_loader, self.launcher, self).exec()
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             QMessageBox.warning(self, 'Save management unavailable', str(exc))
 
     def _select_game_edition(
@@ -1128,6 +1412,9 @@ class GameDetails(QWidget):
             played=self.played_handler,
             presentation_provider=self.presentation_resolver_provider,
         )
+        self._managed_launch = self._launch_session_active and self._managed_running()
+        if self._managed_launch:
+            self.backend_note.setText(_MANAGED_SAVE_NOTE)
         self._refresh_launch_button()
 
     def _refresh_collection_button(
@@ -1218,49 +1505,48 @@ class GameDetails(QWidget):
             ),
         )
 
-    def _refresh_launch_button(
-        self,
-    ):
-        process_running = (
-            self._process_session_running()
-        )
+    def _refresh_launch_button(self):
+        process_running = self._process_session_running()
+        managed = process_running and self._managed_running()
+        owned = managed and self._managed_running(selected=True)
+        stopping = managed and self._stopping()
+        launch_enabled = (bool(getattr(self.current_game, 'rom', '')) and self._backend is not None
+                          and not self._launch_session_active and not process_running)
 
-        launch_enabled = (
-            self.current_game is not None
-            and bool(
-                getattr(
-                    self.current_game,
-                    "rom",
-                    "",
-                )
-            )
-            and not self._launch_session_active
-            and not process_running
-        )
+        self.launch_button.setEnabled(launch_enabled)
+        self.stop_button.setEnabled(process_running and not stopping)
+        self.stop_button.setText('■ Stop Running Game' if managed and not owned else '■ Stop Game')
+        if owned or self._backend == DIRECT:
+            self.save_button.setText('Save and load states…')
+            self.save_button.setToolTip('Choose a save-state slot for this running edition.'
+                                        if owned else 'Launch this game to use save states.')
+            self.save_button.setEnabled(owned and not stopping)
+        else:
+            self.save_button.setText('Saves and recovery…')
+            self.save_button.setToolTip('Manage this edition’s saves after quitting the game.')
+            self.save_button.setEnabled(launch_enabled)
 
-        from services.emulators.models import selected_backend, SNES9X, STANDALONE_NOTICE
-        try:
-            backend = selected_backend(self.launch_controller.config_loader.load(),
-                                       getattr(self.current_game, 'rvdb_platform_id', ''))
-            self.launch_button.setText('▶ Launch with Snes9x' if backend == SNES9X else '▶ Launch Game')
-            self.launch_button.setToolTip(STANDALONE_NOTICE if backend == SNES9X else 'Launch with RetroArch')
-        except (OSError, ValueError):
-            self.launch_button.setToolTip('Unable to read emulator backend settings')
+        if self._follow_session and self.current_game is not None:
+            if owned:
+                self.launch_status.setText('Playing this game with managed Libretro.')
+            elif process_running:
+                self.launch_status.setText('Another game session is running.')
+            else:
+                self.launch_status.setText('Ready when you are.')
 
-        self.launch_button.setEnabled(
-            launch_enabled
-        )
-
-        self.stop_button.setEnabled(
-            process_running
-        )
-
+        if self.play_bar is not None:
+            self.play_bar.sync(process_running)
 
     def clear_game(
         self,
     ):
         self.current_game = None
+        if self.play_bar is not None:
+            self.summary.clear()
+        self.refresh_movie()
         self._launch_session_active = False
+        self._managed_launch = False
+        self._metadata_tail = []
 
         self.title.setText(
             "Select a game"
@@ -1282,10 +1568,7 @@ class GameDetails(QWidget):
 
         self._refresh_favorite_button()
         self._refresh_collection_button()
-        self._refresh_launch_button()
-
-        self.presentation_studio.set_game(
-            None
-        )
+        self.refresh_backend()
 
         self._reset_details_scroll_position()
+        self.selection_changed.emit(None)

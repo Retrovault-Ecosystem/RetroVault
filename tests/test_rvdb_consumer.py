@@ -248,3 +248,26 @@ def test_structural_validation_preserves_optional_names_and_unresolved_targets(t
     }))
     consumer = RVDBConsumer(path)
     assert consumer.supported_cores("platform.example") == []
+
+
+def test_replaced_bundle_during_decode_keeps_last_valid_snapshot(bundle_path, monkeypatch):
+    from hashlib import sha256
+
+    original = bundle_path.read_bytes()
+    consumer = RVDBConsumer(bundle_path)
+    previous = consumer.nodes
+    decode = RVDBConsumer.decode
+    replacement = bundle_path.with_suffix(".other")
+    replacement.write_bytes(original + b"\n")
+
+    def exchange(data, label):
+        result = decode(data, label)
+        replacement.replace(bundle_path)
+        return result
+
+    monkeypatch.setattr(RVDBConsumer, "decode", staticmethod(exchange))
+    with pytest.raises(RVDBError, match="Unable to read"):
+        consumer.reload()
+    assert consumer.nodes is previous
+    assert consumer.bundle_sha256 == sha256(original).hexdigest()
+    assert bundle_path.read_bytes() == original + b"\n"

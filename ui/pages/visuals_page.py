@@ -1,8 +1,12 @@
-from services.library.presentation_studio import LibraryPresentationStudioService
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPixmap
+from services.library.presentation_studio import LibraryPresentationStudioService
+from services.media_paks import NES, SNES, CONSOLES
+from PyQt6.QtCore import Qt, QSize, QRect
+from PyQt6.QtGui import QPixmap, QColor, QImageReader, QFontMetrics
+from ui.pages.media_paks import Themes, Bezels, Overlays, Movies
 from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -14,6 +18,9 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QTabWidget,
+    QStyle, QStyledItemDelegate,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -25,11 +32,112 @@ from services.presentation.service import (
 )
 
 from services.presentation.visual_catalog import (
+    VisualAsset,
     VisualAssetType,
 )
 from services.presentation.visual_discovery import (
     VisualAssetDiscovery,
 )
+
+_DESKTOP_ORIGINALS = {'rvv.overlay.nes.classic': NES, 'rvv.overlay.snes.classic': SNES}
+
+
+@dataclass(frozen=True)
+class _UnavailableVisual:
+    """Catalog information only. Never pass a failed plan to the installer."""
+    asset: VisualAsset
+    reason: str
+    status = None
+
+
+class _CollectionRows(QStyledItemDelegate):
+    """Keep the searchable, accessible label and draw two compact lines."""
+
+    def sizeHint(self, option, index):
+        return QSize(240, max(64, option.fontMetrics.height() * 2 + 18))
+
+    def paint(self, painter, option, index):
+        info = index.data(Qt.ItemDataRole.UserRole)
+        if not info:
+            return super().paint(painter, option, index)
+        title, kind, status, icon = info
+        painter.save()
+        try:
+            selected = option.state & QStyle.StateFlag.State_Selected
+            hover = option.state & QStyle.StateFlag.State_MouseOver
+            area = option.rect.adjusted(2, 2, -2, -2)
+            painter.setClipRect(area)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#18405c' if selected else '#1d3043' if hover else '#101b29'))
+            painter.drawRoundedRect(area, 6, 6)
+            thumb = QRect(area.x()+9, area.center().y()-17, 60, 34)
+            painter.fillRect(thumb, QColor('#080e15'))
+            if icon and not icon.isNull():
+                painter.drawImage(thumb, icon)
+            else:
+                painter.setPen(QColor('#5cabc0'))
+                for y in range(thumb.y()+4, thumb.bottom(), 4):
+                    painter.drawLine(thumb.x()+5, y, thumb.right()-5, y)
+            if selected:
+                painter.fillRect(area.x(), area.y()+5, 3, area.height()-10, QColor('#69d7f8'))
+            font = option.font
+            left, width = thumb.right()+12, max(1, area.width()-92)
+            for line, text in enumerate((title, kind + '  ·  ' + status)):
+                font.setBold(line == 0)
+                if line:
+                    font.setPixelSize(max(12, font.pixelSize()-1))
+                painter.setFont(font)
+                painter.setPen(QColor('#f4f9ff' if not line else '#bbcede'))
+                block = QRect(left, area.y()+6+(area.height()-12)//2*line, width, (area.height()-12)//2)
+                painter.drawText(block, Qt.AlignmentFlag.AlignVCenter,
+                                 QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, width))
+        finally:
+            painter.restore()
+
+
+def _thumbnail(status):
+    if isinstance(status, _UnavailableVisual):
+        return None
+    for source in status.deployment.source_files:
+        if Path(source).suffix.lower() == '.png':
+            try:
+                info = Path(source).stat()
+            except OSError:
+                return None
+            return _scaled_picture(str(source), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    return None
+
+
+@lru_cache(maxsize=16)
+def _scaled_picture(path, *version):
+    # A small preview cache only. The installer still validates its own inputs.
+    decoder = QImageReader(path)
+    decoder.setScaledSize(QSize(120, 68))
+    return decoder.read()
+
+
+class _OriginalPreview(QLabel):
+    """Fit the same source on first show, compact windows and later resizes."""
+
+    _original = None
+
+    def clear(self):
+        self._original = None
+        super().clear()
+
+    def setPixmap(self, image):
+        self._original = image
+        self._fit()
+
+    def _fit(self):
+        if self._original:
+            super().setPixmap(self._original.scaled(
+                self.contentsRect().size(), Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
 
 class NativeVisualsPage(QWidget):
@@ -102,6 +210,9 @@ class NativeVisualsPage(QWidget):
         )
 
         self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status_label.setObjectName(
             "VisualsStatus"
         )
@@ -153,10 +264,18 @@ class NativeVisualsPage(QWidget):
             390
         )
 
-        self.preview = QLabel(
+        self.visual_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.visual_list.setItemDelegate(_CollectionRows(self.visual_list))
+        self.visual_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self._show_first_frame = False
+        self.visual_list.setMouseTracking(True)
+        self.preview = _OriginalPreview(
             "RETROVAULT VISUALS\n"
             "Select a visual from the collection to begin."
         )
+        self.preview.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview.setWordWrap(True)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.preview.setObjectName(
             "VisualsPreview"
         )
@@ -361,24 +480,52 @@ class NativeVisualsPage(QWidget):
         self.refresh_visuals()
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(26, 20, 22, 16)
+        shell.setSpacing(12)
+        banner = QHBoxLayout()
+        heading = QLabel("Media Paks")
+        heading.setObjectName("PageTitle")
+        banner.addWidget(heading)
+        banner.addStretch()
+        note = QLabel("No automatic downloads")
+        note.setObjectName("PakKicker")
+        banner.addWidget(note)
+        shell.addLayout(banner)
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("PakTabs")
+        self.tabs.setUsesScrollButtons(True)
+        shell.addWidget(self.tabs, 1)
+        originals = QWidget()
+        self.themes = Themes()
+        self.bezels = Bezels()
+        self.creators = Overlays()
+        self.movies = Movies()
+        for page, name, tip in (
+            (originals, 'RetroVault Originals', 'Included frames and TV-style filters. Install copies locally for RetroArch.'),
+            (self.themes, 'Themes', 'Change the menu colors. All four themes are included.'),
+            (self.bezels, 'Bezels', 'Choose an included frame, use your own picture or download a single border for NES or SNES.'),
+            (self.creators, 'Overlays', 'Find console art, decorative borders and screen effects on selected creator sites.'),
+            (self.movies, 'Movies', 'Find gameplay clips on EmuMovies and link local MP4 files to Library games.'),
+        ):
+            index = self.tabs.addTab(page, name)
+            self.tabs.setTabToolTip(index, tip)
+            self.tabs.tabBar().setAccessibleTabName(index, name)
 
-        layout.setContentsMargins(
-            32,
-            28,
-            32,
-            28,
-        )
-
-        layout.setSpacing(14)
-
-        layout.addWidget(
-            self.title_label
-        )
-
-        layout.addWidget(
-            self.subtitle_label
-        )
+        layout = QVBoxLayout(originals)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(9)
+        top = QHBoxLayout()
+        top.addWidget(self.title_label)
+        top.addSpacing(6)
+        top.addWidget(self.subtitle_label, 1)
+        layout.addLayout(top)
+        self.install_button.setToolTip(
+            "Copy this included frame or TV-style filter into your RetroArch folder. No internet download.")
+        self.default_button.setToolTip("Save the fallback for games without a specific choice. "
+                                       "System packages can take priority.")
+        self.system_button.setToolTip("Save a preference for the console of the selected Library game.")
+        self.game_button.setToolTip("Save this preference for the selected Library game only.")
 
         discovery_controls = QHBoxLayout()
         discovery_controls.setSpacing(
@@ -419,9 +566,7 @@ class NativeVisualsPage(QWidget):
             header
         )
 
-        layout.addWidget(
-            self.count_label
-        )
+        header.insertWidget(1, self.count_label)
 
         content = QHBoxLayout()
         content.setSpacing(20)
@@ -452,9 +597,10 @@ class NativeVisualsPage(QWidget):
 
         details.setSpacing(10)
 
-        details.addWidget(
-            self.name_value
-        )
+        selected_row = QHBoxLayout()
+        selected_row.addWidget(self.name_value, 1)
+        selected_row.addWidget(self.install_button)
+        details.addLayout(selected_row)
 
         details.addWidget(
             self.preview,
@@ -547,11 +693,6 @@ class NativeVisualsPage(QWidget):
 
         details.addSpacing(8)
 
-        details.addWidget(
-            self.install_button
-        )
-
-        details.addSpacing(8)
 
         assignment_label = QLabel(
             "RetroVault Presentation Assignment"
@@ -665,9 +806,25 @@ class NativeVisualsPage(QWidget):
             1,
         )
 
-        layout.addWidget(
-            self.status_label
-        )
+        footer = QHBoxLayout()
+        footer.addWidget(self.status_label, 1)
+        self.try_bezel = QPushButton('Try in Bezels')
+        self.try_bezel.setToolTip('Preview this included frame for Managed Libretro. No changes until you choose Use this frame.')
+        self.try_bezel.clicked.connect(self._try_desktop_frame)
+        self.try_bezel.hide()
+        footer.addWidget(self.try_bezel)
+        layout.addLayout(footer)
+
+    def _try_desktop_frame(self):
+        status = self._selected_status()
+        if not status or isinstance(status, _UnavailableVisual):
+            return
+        platform = _DESKTOP_ORIGINALS.get(status.asset.id)
+        if platform is not None:
+            self.bezels.console.setCurrentIndex(self.bezels.console.findData(platform))
+            self.bezels.mode.setCurrentIndex(self.bezels.mode.findData('classic'))
+            self.tabs.setCurrentWidget(self.bezels)
+            self.bezels.mode.setFocus()
 
 
     def _connect_signals(self):
@@ -723,6 +880,8 @@ class NativeVisualsPage(QWidget):
     def _status_display(
         status,
     ):
+        if status is None:
+            return "Unavailable"
         if (
             status
             is NativeVisualInstallStatus.CURRENT
@@ -741,6 +900,8 @@ class NativeVisualsPage(QWidget):
     def _button_display(
         status,
     ):
+        if status is None:
+            return "Unavailable"
         if (
             status
             is NativeVisualInstallStatus.CURRENT
@@ -882,9 +1043,21 @@ class NativeVisualsPage(QWidget):
                     f"{self._status_display(status.status)}"
                 )
 
-                self.visual_list.addItem(
-                    label
-                )
+                self.visual_list.addItem(label)
+                item = self.visual_list.item(row)
+                system = asset.display_name.split(" — ", 1)[0]
+                system = system.replace('Super Nintendo Entertainment System', 'Nintendo SNES').replace(
+                    'Nintendo Entertainment System', 'Nintendo NES')
+                is_frame = asset.asset_type is VisualAssetType.OVERLAY
+                kind = 'Classic frame' if is_frame else 'TV filter' if asset.asset_type is VisualAssetType.SHADER else 'Art'
+                item.setData(Qt.ItemDataRole.UserRole, (system, kind, self._status_display(status.status), _thumbnail(status)))
+                hint = ('Adds a decorative border around the game.' if is_frame else
+                        'Gives the picture the look of an older television.')
+                item.setToolTip(status.reason if isinstance(status, _UnavailableVisual)
+                                else label + "\n" + hint + " Included locally. No download.")
+                if (self._show_first_frame and not preserve_asset_id and selected_row < 0
+                        and not self._filters_active() and is_frame and not isinstance(status, _UnavailableVisual)):
+                    selected_row = row
 
                 if (
                     preserve_asset_id
@@ -928,6 +1101,8 @@ class NativeVisualsPage(QWidget):
                 selected_row
             )
 
+        if self._show_first_frame and selected_row >= 0:
+            return
         if visible:
             if self._filters_active():
                 self.status_label.setText(
@@ -1026,12 +1201,16 @@ class NativeVisualsPage(QWidget):
                 self.native_visual_service.native_assets()
             )
 
-            statuses = tuple(
-                self.native_visual_service.status(
-                    asset.id
-                )
-                for asset in assets
-            )
+            statuses = []
+            for asset in assets:
+                try:
+                    status = self.native_visual_service.status(asset.id)
+                    if status.asset != asset:
+                        raise ValueError("The catalog changed. Refresh to check this item again.")
+                except (KeyError, OSError, TypeError, ValueError, RuntimeError) as exc:
+                    # A missing shader dependency must not hide unrelated bezels.
+                    status = _UnavailableVisual(asset, str(exc))
+                statuses.append(status)
 
         except (
             KeyError,
@@ -1069,6 +1248,7 @@ class NativeVisualsPage(QWidget):
         )
 
     def clear_details(self):
+        self.try_bezel.hide()
         self.name_value.setText(
             "Select a RetroVault visual"
         )
@@ -1174,8 +1354,7 @@ class NativeVisualsPage(QWidget):
         )
 
         self.install_button.setEnabled(
-            status.status
-            is not NativeVisualInstallStatus.CURRENT
+            status.status in (NativeVisualInstallStatus.NOT_INSTALLED, NativeVisualInstallStatus.OUTDATED)
         )
 
         assignable = (
@@ -1201,9 +1380,20 @@ class NativeVisualsPage(QWidget):
             is not None
         )
 
-        self._show_preview(
-            status
-        )
+        self._show_preview(status)
+        self.details_scroll.verticalScrollBar().setValue(0)
+        platform = _DESKTOP_ORIGINALS.get(asset.id)
+        self.try_bezel.setVisible(bool(self._show_first_frame and platform and not isinstance(status, _UnavailableVisual)))
+        if self._show_first_frame:
+            if isinstance(status, _UnavailableVisual):
+                message = 'This item is missing a required file. Other frames are still available.'
+            elif platform:
+                message = f'Install copies this {CONSOLES[platform]} frame to RetroArch. For Managed Libretro, try it in Bezels.'
+            elif asset.asset_type is VisualAssetType.SHADER:
+                message = 'This TV filter changes how the game looks in RetroArch. Install copies local files only.'
+            else:
+                message = 'This frame belongs to RetroArch. Install copies the picture and its setup file locally.'
+            self.status_label.setText(message)
 
         self._refresh_assignment_state()
 
@@ -1212,9 +1402,17 @@ class NativeVisualsPage(QWidget):
         status,
     ):
         self.preview.clear()
-        self.preview.setText(
-            "Preview unavailable"
-        )
+        if isinstance(status, _UnavailableVisual):
+            message = "This item needs another file before you can install it."
+            if 'Mega_Bezel' in status.reason:
+                message = "This TV filter needs the Mega Bezel shader pack for RetroArch."
+            self.preview.setText(message + "\n\n" + status.reason)
+            return
+        if status.asset.asset_type is VisualAssetType.SHADER:
+            self.preview.setText("TV filter  ·  Preview available in a running RetroArch game.\n\n"
+                                 "This included preset changes the look of the screen. It does not download files.")
+        else:
+            self.preview.setText("Preview unavailable")
 
         image_extensions = {
             ".jpeg",
@@ -1246,13 +1444,7 @@ class NativeVisualsPage(QWidget):
             if pixmap.isNull():
                 continue
 
-            self.preview.setPixmap(
-                pixmap.scaled(
-                    self.preview.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+            self.preview.setPixmap(pixmap)
 
             return
 
@@ -1576,13 +1768,8 @@ class NativeVisualsPage(QWidget):
     ):
         selected = self._selected_status()
 
-        if selected is None:
-            return
-
-        if (
-            selected.status
-            is NativeVisualInstallStatus.CURRENT
-        ):
+        if selected is None or selected.status not in (
+                NativeVisualInstallStatus.NOT_INSTALLED, NativeVisualInstallStatus.OUTDATED):
             return
 
         asset = selected.asset
@@ -1596,6 +1783,7 @@ class NativeVisualsPage(QWidget):
             else "Install"
         )
 
+        destination = "shader" if asset.asset_type is VisualAssetType.SHADER else "overlay"
         answer = QMessageBox.question(
             self,
             f"{action} RetroVault Visual",
@@ -1603,7 +1791,7 @@ class NativeVisualsPage(QWidget):
                 f"{action} this RetroVault visual?\n\n"
                 f"{asset.display_name}\n\n"
                 "The visual will be installed into "
-                "the configured RetroArch overlay "
+                f"the configured RetroArch {destination} "
                 "directory."
             ),
             (

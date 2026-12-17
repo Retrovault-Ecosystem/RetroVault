@@ -3,27 +3,14 @@
 The registry commits first. Each backed-up store then commits independently;
 repeating after interruption uses the same IDs and retains unresolved keys.
 """
-import os
-from pathlib import Path
+import json
 
 
-def backup_original(path):
-    path = Path(path)
-    if not path.exists():
-        return
-    backup = path.with_name(path.name + ".pre-identity.bak")
-    if backup.exists():
-        return
-    # Same-directory atomic publication avoids accepting a partial backup on retry.
-    temporary = backup.with_name(backup.name + ".tmp")
-    try:
-        with temporary.open("wb") as handle:
-            handle.write(path.read_bytes())
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, backup)
-    finally:
-        temporary.unlink(missing_ok=True)
+def write_store(source, data, *, migrate=False):
+    """Publish against the exact bytes decoded by this edit."""
+    backup = source.path.name + '.pre-identity.bak' if migrate else None
+    payload = (json.dumps(data, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    source.publish(payload, backup=backup)
 
 
 def mapped_list(values, mapping):

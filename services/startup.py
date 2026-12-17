@@ -1,6 +1,5 @@
 """Read-only startup preflight. Never scans ROMs, creates stores or launches tools."""
 from dataclasses import dataclass, field
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -38,9 +37,8 @@ def check_startup(loader=None, bundle_path=None):
         report.errors.append(str(exc))
         return report
     try:
-        RVDBService.from_bundle(bundle)
+        report.bundle_sha256 = RVDBService.from_bundle(bundle).bundle_sha256
         report.bundle_available = True
-        report.bundle_sha256 = hashlib.sha256(bundle.read_bytes()).hexdigest()
     except (RVDBError, OSError) as exc:
         report.warnings.append(f'{exc}. Install a validated RVDB bundle and restart; Library scanning is disabled.')
     from services.emulators.models import selected_backend, executable_path, SNES, SNES9X
@@ -51,19 +49,23 @@ def check_startup(loader=None, bundle_path=None):
         except ValueError as exc:
             report.warnings.append(f'Selected SNES standalone backend unavailable: {exc}')
     retroarch = report.config.get('retroarch', {})
+    managed_selected = bool(report.config.get('emulation', {}).get('libretro_direct_platforms'))
     executable = os.path.expanduser(retroarch.get('executable', ''))
     resolved = shutil.which(executable) if executable else None
     report.paths['executable'] = resolved or executable
     if not resolved:
-        report.warnings.append('RetroArch executable is unavailable; configure it in Settings before launching.')
+        report.warnings.append('RetroArch is unavailable for games that use that backend.' if managed_selected else
+                               'RetroArch executable is unavailable; configure it in Settings before launching.')
     cores = retroarch.get('cores', {}).get('directory', '')
     if not cores or not Path(cores).expanduser().is_dir():
-        report.warnings.append('Core directory is unavailable; configure it in Settings before launching.')
+        report.warnings.append('The RetroArch core directory is unavailable.' if managed_selected else
+                               'Core directory is unavailable; configure it in Settings before launching.')
     try:
         primary = PrimaryConfigRuntime().discover_source(retroarch.get('primary_config') or None)
         report.paths['primary_config'] = str(primary) if primary else ''
         if primary is None:
-            report.warnings.append('No RetroArch primary configuration found; select one in Settings before production launch.')
+            report.warnings.append('No primary configuration found for games that use RetroArch.' if managed_selected else
+                                   'No RetroArch primary configuration found; select one in Settings before production launch.')
     except (OSError, ValueError) as exc:
         report.warnings.append(str(exc))
     return report

@@ -1,3 +1,13 @@
+from pathlib import Path
+
+
+def checkout_presentation_config():
+    # Exercise the real package validator against versioned checkout fixtures,
+    # never presentation assets from the developer's personal profile.
+    root = str(Path(__file__).resolve().parents[1])
+    return {"paths": {kind: {"directory": root} for kind in ("overlays", "shaders")}}
+
+
 from unittest.mock import Mock, patch
 
 from models.launch_profile import (
@@ -1281,6 +1291,8 @@ def test_launcher_forwards_platform_identity_to_core_options(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
+        primary_config_runtime=FakePrimaryConfigRuntime(),
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -1648,6 +1660,8 @@ def test_a3n3b4_canonical_identity_without_assets_preserves_core_policy_path(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
+        primary_config_runtime=FakePrimaryConfigRuntime(),
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -2036,6 +2050,8 @@ def test_a3n3b4_valid_nes_package_passes_gate_before_archive(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
+        primary_config_runtime=FakePrimaryConfigRuntime(),
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -2161,6 +2177,8 @@ def test_a3n3b4_valid_snes_package_passes_gate_before_archive(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
+        primary_config_runtime=FakePrimaryConfigRuntime(),
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -2298,6 +2316,7 @@ def test_ready_nes_production_package_accepts_absolute_core_path(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -2445,6 +2464,7 @@ def test_ready_snes_production_package_accepts_absolute_core_path(
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=A7ContentLoadedDisplayAspectProbe(),
         contain_runtime=A7StartupContainRuntime(),
@@ -3455,6 +3475,8 @@ def test_a4c_loaded_core_display_aspect_supersedes_launch_profile_hint_before_co
     )
 
     launcher = RetroArchLauncher(
+        presentation_config_provider=checkout_presentation_config,
+        primary_config_runtime=FakePrimaryConfigRuntime(),
         executable="/custom/retroarch",
         display_aspect_probe=A7StartupDisplayAspectProbe(),
         content_display_aspect_probe=probe,
@@ -3678,7 +3700,19 @@ def test_direct_launch_rejects_tuning_without_package_before_extraction():
     archive.resolve.assert_not_called()
 
 
-def test_tuning_matches_probe_and_final_shader_without_geometry_override():
+def test_tuning_matches_probe_and_final_shader_without_geometry_override(monkeypatch):
+    from pathlib import Path
+    from services.presentation.production_package import ProductionPresentationPackage
+    root = Path(__file__).resolve().parents[1] / "retrovault/nes/classic"
+    base = root / "RetroVault_NES_Classic"
+    package = ProductionPresentationPackage(
+        platform_id="platform.nintendo.nes", overlay=str(base.with_suffix(".cfg")),
+        shader=str(root / "RetroVault_NES_Classic_CRT.slangp"),
+        runtime_descriptor=str(base.with_suffix(".runtime.cfg")),
+        production_manifest=str(base.with_suffix(".production.json")))
+    # Package readiness is tested separately; this case tests parameter propagation.
+    monkeypatch.setattr("services.retroarch.launcher.CanonicalProductionPackageResolver.resolve",
+                        lambda **kwargs: package)
     runtime=FakeShaderRuntime(parameters={'HSM_NON_INTEGER_SCALE':'100.0'})
     probe=A7ContentLoadedDisplayAspectProbe()
     launcher=RetroArchLauncher(shader_runtime=runtime,

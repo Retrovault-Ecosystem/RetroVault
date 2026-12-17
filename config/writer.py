@@ -1,6 +1,6 @@
 import json
-import os
-import tempfile
+import fcntl
+from services import file_guard as guard
 from .loader import _merge_config
 from .validation import validate_config
 from pathlib import Path
@@ -35,15 +35,13 @@ class ConfigWriter:
                 "must be a mapping."
             )
 
-    def _read_existing(self):
-        if not self.runtime_file.is_file():
+    def _read_existing(self, parent, current):
+        if current is None:
             return {}
 
         try:
             data = json.loads(
-                self.runtime_file.read_text(
-                    encoding="utf-8"
-                )
+                parent.read(self.runtime_file.name, expected=current).decode('utf-8')
             )
         except json.JSONDecodeError as exc:
             raise ValueError(
@@ -57,67 +55,20 @@ class ConfigWriter:
 
         return data
 
-    def write(
-        self,
-        data,
-    ):
-        self._validate_mapping(
-            data
-        )
-
+    def _publish(self, parent, current, data):
         validate_config(data)
+        payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode('utf-8')
+        parent.write(self.runtime_file.name, payload, expected=current)
 
-        self.runtime_file.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+    def write(self, data):
+        self._validate_mapping(data)
+        with guard.directory(self.runtime_file.parent, create=True, lock=fcntl.LOCK_EX) as parent:
+            self._publish(parent, parent.info(self.runtime_file.name), data)
 
-        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
-        fd, name = tempfile.mkstemp(prefix=self.runtime_file.name + '.', suffix='.tmp',
-                                    dir=self.runtime_file.parent)
-        os.close(fd)
-        temporary = Path(name)
-
-        try:
-            with temporary.open(
-                "w",
-                encoding="utf-8",
-            ) as handle:
-                handle.write(
-                    payload
-                )
-
-                handle.flush()
-
-                os.fsync(
-                    handle.fileno()
-                )
-
-            os.replace(
-                temporary,
-                self.runtime_file,
-            )
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-
-    def update(
-        self,
-        overrides,
-    ):
-        self._validate_mapping(
-            overrides
-        )
-
-        existing = (
-            self._read_existing()
-        )
-
-        merged = _merge_config(
-            existing,
-            overrides,
-        )
-
-        self.write(
-            merged
-        )
+    def update(self, overrides):
+        self._validate_mapping(overrides)
+        # Hold one lock and one base version from the read through publication.
+        with guard.directory(self.runtime_file.parent, create=True, lock=fcntl.LOCK_EX) as parent:
+            current = parent.info(self.runtime_file.name)
+            existing = self._read_existing(parent, current)
+            self._publish(parent, current, _merge_config(existing, overrides))

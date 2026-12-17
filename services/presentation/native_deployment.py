@@ -1,7 +1,11 @@
+from contextlib import ExitStack
+import fcntl
 import os
-import shutil
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
+
+from services import file_guard as guard
 
 from .visual_catalog import (
     VisualAsset,
@@ -199,9 +203,7 @@ class NativeVisualDeploymentService:
     ):
         image_reference = None
 
-        for raw_line in descriptor.read_text(
-            encoding="utf-8"
-        ).splitlines():
+        for raw_line in guard.read(descriptor, single=False).decode("utf-8").splitlines():
             line = raw_line.strip()
 
             if not line.startswith(
@@ -410,154 +412,108 @@ class NativeVisualDeploymentService:
             ),
         )
 
-    @staticmethod
-    def _copy_to_staging(
-        source,
-        destination,
-    ):
-        shutil.copyfile(
-            source,
-            destination,
-        )
+    def deploy(self, asset):
+        plan = self.plan(asset)
+        destination = plan.destination_directory
+        relative = plan.relative_descriptor
+        if (len(relative.parts) < 3 or relative.parts[0] != "retrovault"
+                or destination == plan.source_descriptor.parent
+                or plan.destination_descriptor != self.overlay_root / relative
+                or plan.source_descriptor != self.repository_root / relative):
+            raise ValueError("Expected a dedicated, unredirected RVV package")
+        name = destination.name
+        staging = f".{name}.retrovault-staging"
+        backup = f".{name}.retrovault-backup"
+        with guard.directory(destination.parent, create=True, lock=fcntl.LOCK_EX) as parent, ExitStack() as pins:
+            if parent.info(staging) is not None:
+                raise ValueError(f"Native RVV staging directory already exists: {staging}")
+            if parent.info(backup) is not None:
+                raise ValueError(f"Native RVV backup directory already exists: {backup}")
 
-        with destination.open(
-            "rb"
-        ) as handle:
-            os.fsync(
-                handle.fileno()
-            )
+            expected = parent.info(name)
+            if expected is not None:
+                prior = pins.enter_context(parent.child(name))
+                parent.verify(name, expected)
+                previous = guard.scan(prior.fd)
+            files = {source.name: guard.read(source, single=False) for source in plan.source_files}
+            if len(files) != len(plan.source_files):
+                raise ValueError("Conflicting overlay filenames")
 
-    @staticmethod
-    def _remove_tree(
-        path,
-    ):
-        if path.exists():
-            shutil.rmtree(
-                path
-            )
+            def sources():
+                parent.check()
+                parent.verify(backup, None)
+                if self.plan(asset) != plan or any(
+                        guard.read(source, single=False) != files[source.name] for source in plan.source_files):
+                    raise guard.Changed("Overlay package changed during installation")
 
-    def deploy(
-        self,
-        asset,
-    ):
-        plan = self.plan(
-            asset
-        )
-
-        destination = (
-            plan.destination_directory
-        )
-
-        parent = destination.parent
-
-        parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        staging = parent / (
-            "."
-            + destination.name
-            + ".retrovault-staging"
-        )
-
-        backup = parent / (
-            "."
-            + destination.name
-            + ".retrovault-backup"
-        )
-
-        if staging.exists():
-            raise ValueError(
-                "Native RVV staging directory "
-                f"already exists: {staging}"
-            )
-
-        if backup.exists():
-            raise ValueError(
-                "Native RVV backup directory "
-                f"already exists: {backup}"
-            )
-
-        staging.mkdir()
-
-        old_moved = False
-
-        try:
-            for source in plan.source_files:
-                target = (
-                    staging
-                    / source.name
-                )
-
-                self._copy_to_staging(
-                    source,
-                    target,
-                )
-
-            for source in plan.source_files:
-                staged = (
-                    staging
-                    / source.name
-                )
-
-                if (
-                    staged.read_bytes()
-                    != source.read_bytes()
-                ):
-                    raise ValueError(
-                        "Native RVV staged file "
-                        "failed byte verification."
-                    )
-
-            if destination.exists():
-                os.replace(
-                    destination,
-                    backup,
-                )
-
-                old_moved = True
-
+            stage = pins.enter_context(parent.child(staging, create=True, exclusive=True))
+            # A partially populated or substituted directory needs inspection.
+            written = guard.populate(stage, files)
+            owned = True
             try:
-                os.replace(
-                    staging,
-                    destination,
-                )
-            except Exception:
-                if old_moved:
-                    os.replace(
-                        backup,
-                        destination,
-                    )
+                sources()
+                if expected is not None:
+                    guard.verify_tree(prior.fd, previous)
+                guard.verify_tree(stage.fd, written)
+                parent.verify(staging, written["."])
+                parent.verify(name, expected)
+                operation = guard.NOREPLACE if expected is None else guard.EXCHANGE
+                guard.rename(parent.fd, staging, parent.fd, name, operation)
+                owned = False
 
-                    old_moved = False
+                def verify_visible():
+                    parent.check()
+                    guard.require(name, written["."], parent.info(name), moved=True)
+                    guard.verify_tree(stage.fd, written, moved=True)
 
+                displaced = parent.info(staging)
+                try:
+                    sources()
+                    verify_visible()
+                    guard.require(staging, expected, displaced, moved=True)
+                    if expected is not None:
+                        guard.verify_tree(prior.fd, previous, moved=True)
+                    os.fsync(parent.fd)
+                except BaseException as primary:
+                    try:
+                        # Only reverse our own exchange. Never overwrite a third writer.
+                        verify_visible()
+                        parent.verify(staging, displaced)
+                        guard.rename(parent.fd, name, parent.fd, staging, operation)
+                        guard.require(name, displaced, parent.info(name), moved=True)
+                        guard.verify_tree(stage.fd, written, moved=True)
+                        written["."] = os.fstat(stage.fd)
+                        owned = True
+                        os.fsync(parent.fd)
+                    except (OSError, ValueError) as rollback:
+                        raise guard.PublicationUncertain(
+                            f"Check {destination} and {staging}. Rollback failed: {rollback}"
+                        ) from primary
+                    raise
+            except BaseException as primary:
+                if owned:
+                    try:
+                        guard.remove_tree(parent, staging, written)
+                    except (OSError, ValueError) as cleanup:
+                        primary.add_note(f"Inspect {staging}. Cleanup failed: {cleanup}")
                 raise
 
-            if old_moved:
-                self._remove_tree(
-                    backup
-                )
-
-                old_moved = False
-
-        finally:
-            self._remove_tree(
-                staging
-            )
-
-            if (
-                backup.exists()
-                and not destination.exists()
-            ):
-                os.replace(
-                    backup,
-                    destination,
-                )
-
-            elif backup.exists():
-                self._remove_tree(
-                    backup
-                )
-
+            if expected is not None:
+                previous["."] = displaced
+                try:
+                    verify_visible()
+                    if previous.keys() - files.keys() - {"."}:
+                        # Retire stale extras from the active package without erasing user files.
+                        retired = f".{name}.retrovault-preserved-{secrets.token_hex(12)}"
+                        parent.verify(staging, displaced)
+                        guard.rename(parent.fd, staging, parent.fd, retired, guard.NOREPLACE)
+                        guard.require(retired, displaced, parent.info(retired), moved=True)
+                        os.fsync(parent.fd)
+                    else:
+                        guard.remove_tree(parent, staging, previous, check=verify_visible)
+                    verify_visible()
+                except (OSError, ValueError) as cleanup:
+                    raise guard.PublicationUncertain(
+                        f"Overlay installed. Check the previous package in {parent.path}: {cleanup}"
+                    ) from cleanup
         return plan

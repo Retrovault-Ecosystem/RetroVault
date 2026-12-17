@@ -1,5 +1,3 @@
-import shutil
-
 import pytest
 
 from services.assets import (
@@ -331,16 +329,15 @@ def test_failed_package_move_preserves_source(
     )
 
     def fail_move(
-        source_name,
-        destination_name,
+        src_fd, source_name, dst_fd, destination_name, flags,
     ):
         raise OSError(
             "simulated failure"
         )
 
     monkeypatch.setattr(
-        organizer_module.shutil,
-        "move",
+        organizer_module.guard,
+        "rename",
         fail_move,
     )
 
@@ -369,3 +366,66 @@ def test_package_executor_requires_package_plan():
         AssetOrganizer().execute_package(
             object()
         )
+
+
+def test_same_length_edit_refuses_package_move(tmp_path):
+    source, root = make_package(tmp_path)
+    manager = AssetOrganizer()
+    plan = manager.plan_shader_package(source, root)
+    file = source / "Graphics/console.png"
+    before = file.read_bytes()
+    file.write_bytes(b"x" * len(before))
+    with pytest.raises(ValueError, match="changed after planning"):
+        manager.execute_package(plan)
+    assert not plan.destination.exists()
+    assert file.read_bytes() == b"x" * len(before)
+
+
+@pytest.mark.parametrize("fail", ["none", "copy", "collision", "retire"])
+def test_separate_mount_package_publication(tmp_path, monkeypatch, fail):
+    import errno
+    source, root = make_package(tmp_path)
+    manager = AssetOrganizer()
+    plan = manager.plan_shader_package(source, root)
+    expected = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    guard = organizer_module.guard
+    rename = guard.rename
+
+    def separate(fd, name, out, target, flags):
+        if fd != out and target == source.name:
+            raise OSError(errno.EXDEV, "separate mount")
+        if fail == "copy" and target == "console.png":
+            raise OSError("copy failed")
+        if fail == "collision" and name.startswith(".retrovault-import-") and target == source.name:
+            plan.destination.mkdir()
+            (plan.destination / "keep").write_bytes(b"user")
+        return rename(fd, name, out, target, flags)
+
+    monkeypatch.setattr(guard, "rename", separate)
+    if fail == "retire":
+        remove = guard.remove_tree
+
+        def intercept(parent, name, entries, **kwargs):
+            if name == source.name:
+                (source / "extra").write_bytes(b"other")
+            return remove(parent, name, entries, **kwargs)
+
+        monkeypatch.setattr(guard, "remove_tree", intercept)
+        with pytest.raises(guard.PublicationUncertain):
+            manager.execute_package(plan)
+        assert (source / "extra").read_bytes() == b"other"
+        assert all((plan.destination / rel).read_bytes() == data for rel, data in expected.items())
+    elif fail != "none":
+        with pytest.raises(RuntimeError):
+            manager.execute_package(plan)
+        if fail == "collision":
+            assert (plan.destination / "keep").read_bytes() == b"user"
+        else:
+            assert not plan.destination.exists()
+        assert not list(root.glob(".retrovault-import-*"))
+    else:
+        manager.execute_package(plan)
+        assert all((plan.destination / rel).read_bytes() == data for rel, data in expected.items())
+        assert not source.exists()
+    if fail != "none":
+        assert all((source / rel).read_bytes() == data for rel, data in expected.items())

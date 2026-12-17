@@ -15,6 +15,10 @@ class PlayerEditor(QGroupBox):
         super().__init__(f'Player {number}')
         self.number = number
         self.device = QComboBox()
+        self.device.setAccessibleName(f'Player {number} input device')
+        self.device.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.device.setMinimumContentsLength(10)
+        self.device.currentTextChanged.connect(self.device.setToolTip)
         self.fields = {}
         form = QFormLayout(self)
         form.addRow('Input', self.device)
@@ -105,14 +109,16 @@ class ControllerSettings(QGroupBox):
         self.devices = []
         self.saved = from_config(service.config_loader.load())
         layout = QVBoxLayout(self)
-        note = QLabel('Profiles apply on the next launch. Existing emulator controls remain the default. '
-                      'Keyboard: arrows, return, tab, space, or a–z. Gamepads: b0 means button 0; '
-                      'a0:+ / a0:- means an axis direction. Button numbers differ by backend. '
-                      'Hardware qualification is pending; USB, Bluetooth or Wi-Fi alone does not prove compatibility. '
-                      'Preview checks the draft; it does not rebind a running game.')
+        note = QLabel('Choose a player and a device below. Preview checks your choices before you apply them. '
+                      'Changes take effect the next time you play. These profiles are for RetroArch and standalone Snes9x. '
+                      'In Managed Libretro, press F1 during a game to see the controls.')
+        note.setToolTip('Keyboard options include arrows, Return, Tab, Space and A–Z. '
+                        'For gamepads, b0 means button 0. Use a0:+ or a0:- for the two directions on axis 0. '
+                        'Button numbers can differ between players. Check each controller before relying on it.')
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs = QTabWidget()
+        tabs.setObjectName('ControllerTabs')
         self.editors = {backend: BackendEditor(backend) for backend in ('retroarch', 'snes9x')}
         for backend, label in (('retroarch', 'RetroArch'), ('snes9x', 'Native Snes9x')):
             tabs.addTab(self.editors[backend], label)

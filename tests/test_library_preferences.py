@@ -75,11 +75,11 @@ def test_failed_write_retains_bytes(loader, monkeypatch):
     service = SettingsService(loader)
     before = loader.runtime_file.read_bytes()
     import config.writer as writer
-    monkeypatch.setattr(writer.os, 'replace', lambda *a: (_ for _ in ()).throw(OSError('blocked')))
+    monkeypatch.setattr(writer.guard, 'rename', lambda *a: (_ for _ in ()).throw(OSError('blocked')))
     with pytest.raises(OSError):
         service.save_library_preferences(LibraryPreferences('details').to_dict())
     assert loader.runtime_file.read_bytes() == before
-    assert not list(loader.runtime_file.parent.glob('*.tmp'))
+    assert not list(loader.runtime_file.parent.glob('*.partial'))
 
 
 def test_saved_with_failed_reread(loader, monkeypatch):
@@ -100,10 +100,9 @@ def test_saved_with_failed_reread(loader, monkeypatch):
     assert LibraryPreferences.from_config(original()) == prefs
 
 
-@pytest.mark.parametrize('phase', ['serialization', 'write', 'flush', 'fsync', 'replace'])
+@pytest.mark.parametrize('phase', ['serialization', 'write', 'flush', 'fsync', 'rename'])
 def test_atomic_failure_phases(loader, monkeypatch, phase):
     import config.writer as writer
-    from pathlib import Path
     loader.runtime_file.write_text('{"unrelated":true}')
     service = SettingsService(loader)
     before = loader.runtime_file.read_bytes()
@@ -111,10 +110,11 @@ def test_atomic_failure_phases(loader, monkeypatch, phase):
         raise OSError('injected ' + phase)
     if phase == 'serialization':
         monkeypatch.setattr(writer.json, 'dumps', fail)
-    elif phase in ('fsync','replace'):
-        monkeypatch.setattr(writer.os, phase, fail)
+    elif phase in ('fsync','rename'):
+        owner = writer.guard.os if phase == 'fsync' else writer.guard
+        monkeypatch.setattr(owner, phase, fail)
     else:
-        original = Path.open
+        original = writer.guard.os.fdopen
         class FailingHandle:
             def __init__(self, handle): self.handle = handle
             def __enter__(self): self.handle.__enter__();return self
@@ -127,11 +127,11 @@ def test_atomic_failure_phases(loader, monkeypatch, phase):
                 if phase == 'flush': fail()
                 return self.handle.flush()
             def fileno(self): return self.handle.fileno()
-        def open_file(path, *args, **kwargs):
-            handle = original(path, *args, **kwargs)
-            return FailingHandle(handle) if str(path).endswith('.tmp') else handle
-        monkeypatch.setattr(Path, 'open', open_file)
+        def open_file(fd, mode, *args, **kwargs):
+            handle = original(fd, mode, *args, **kwargs)
+            return FailingHandle(handle) if mode == 'w+b' else handle
+        monkeypatch.setattr(writer.guard.os, 'fdopen', open_file)
     with pytest.raises(OSError, match='injected'):
         service.save_library_preferences(LibraryPreferences('compact').to_dict())
     assert loader.runtime_file.read_bytes() == before
-    assert not list(loader.runtime_file.parent.glob('*.tmp'))
+    assert not list(loader.runtime_file.parent.glob('*.partial'))

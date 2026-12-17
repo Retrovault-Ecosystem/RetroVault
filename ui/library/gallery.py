@@ -1,7 +1,10 @@
 from config.library_preferences import LibraryPreferences
 from services.library.identity import game_identity
 from services.library.identity import project_identities
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
+    QComboBox, QPushButton,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
@@ -138,41 +141,34 @@ class GalleryView(QWidget):
         )
 
 
-        main_layout.addWidget(
-            self.toolbar
-        )
-
-
-        title = QLabel(
-            "RetroVault Library"
-        )
-
-        title.setObjectName(
-            "LibraryTitle"
-        )
-
-        subtitle = QLabel(
-            "Browse, curate, launch, and present "
-            "your game collection."
-        )
-
-        subtitle.setObjectName(
-            "LibrarySubtitle"
-        )
-
-
-        main_layout.addWidget(
-            title
-        )
-
-        main_layout.addWidget(
-            subtitle
-        )
-
+        main_layout.setContentsMargins(20, 16, 18, 14)
+        main_layout.setSpacing(12)
+        self._busy = False
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        title = QLabel("Game Library")
+        title.setObjectName("LibraryTitle")
+        header.addWidget(title)
+        self.caption = QLabel()
+        self.caption.setObjectName("LibrarySubtitle")
+        header.addWidget(self.caption)
+        header.addStretch()
+        self.genre = QComboBox()
+        self.genre.setAccessibleName("Filter by genre")
+        self.genre.setMinimumContentsLength(11)
+        self.genre.setMaximumWidth(224)
+        self.genre.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._fill_genres()
+        header.addWidget(self.genre)
+        self.reset_filters = QPushButton("Clear filters")
+        self.reset_filters.setToolTip("Show all games while keeping the current view and sort order.")
+        self.reset_filters.clicked.connect(self._reset_filters)
+        header.addWidget(self.reset_filters)
+        main_layout.addLayout(header)
+        main_layout.addWidget(self.toolbar)
 
         content_layout = QHBoxLayout()
-
-
+        content_layout.setSpacing(12)
         self.details = GameDetails(
             rvdb_service=self.rvdb_service,
             favorite_handler=self.set_favorite,
@@ -198,7 +194,7 @@ class GalleryView(QWidget):
         self.grid = GameGrid(
             games,
             self.details,
-            card_size=preferences.card_size,
+            card_size=preferences.card_size, responsive=True,
         )
 
 
@@ -236,22 +232,42 @@ class GalleryView(QWidget):
         )
 
 
-        content_layout.addWidget(
-            self.library_view_stack,
-            3
-        )
-
-
-        content_layout.addWidget(
-            self.details,
-            1
-        )
-
-
-        main_layout.addLayout(
-            content_layout
-        )
-
+        self.empty = QWidget()
+        self.empty.setObjectName("EmptyShelf")
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        middle = QVBoxLayout(self.empty)
+        middle.setSpacing(13)
+        middle.addStretch(2)
+        self.empty_title = QLabel()
+        self.empty_title.setObjectName("EmptyHeading")
+        self.empty_hint = QLabel()
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setFixedWidth(416)
+        self.empty_hint.setMinimumHeight(3 * self.empty_hint.fontMetrics().lineSpacing() + 8)
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setObjectName("EmptyHint")
+        self.empty_button = QPushButton()
+        self.empty_button.setObjectName("PakAction")
+        self.empty_button.clicked.connect(self._empty_action)
+        for item in (self.empty_title, self.empty_hint, self.empty_button):
+            middle.addWidget(item, 0, Qt.AlignmentFlag.AlignHCenter)
+        middle.addStretch(3)
+        self.results = QStackedWidget()
+        self.results.addWidget(self.library_view_stack)
+        self.results.addWidget(self.empty)
+        content_layout.addWidget(self.results, 3)
+        content_layout.addWidget(self.details, 1)
+        main_layout.addLayout(content_layout, 1)
+        self.play_bar = self.details.create_play_bar()
+        main_layout.addWidget(self.play_bar)
+        self.details.selection_changed.connect(self._select_game)
+        self.grid.inspect_requested.connect(self.play_bar.open_info)
+        for view in (self.details_view, self.compact_view):
+            view.list.activated.connect(lambda _: self.play_bar.open_info())
+        self.genre.currentIndexChanged.connect(self.refresh)
+        self.genre.currentIndexChanged.connect(self._mark_browsing_order_changed)
+        self._install_keys()
+        self._update_summary()
 
         self.toolbar.search_changed.connect(
             self.refresh
@@ -326,6 +342,109 @@ class GalleryView(QWidget):
 
 
 
+
+    def _install_keys(self):
+        for key, action in (
+            ("Ctrl+F", self._focus_search), ("Ctrl+1", self.show_gallery_view),
+            ("Ctrl+2", self.show_details_view), ("Ctrl+3", self.show_compact_view),
+            ("Escape", self._escape),
+        ):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+        self.toolbar.search.returnPressed.connect(self._first_result)
+
+    def _focus_search(self):
+        self.toolbar.search.setFocus()
+        self.toolbar.search.selectAll()
+
+    def _escape(self):
+        if self.play_bar.info.isChecked():
+            self.play_bar.info.setChecked(False)
+        elif self.toolbar.search.hasFocus():
+            self.toolbar.search.clear()
+        else:
+            self._focus_search()
+
+    def _first_result(self):
+        if not self.grid.games:
+            return
+        view = self.library_view_stack.currentWidget()
+        if view is self.grid:
+            self.grid.setFocus()
+            self.grid._pick(self.grid.games[0])
+        else:
+            view.list.setFocus()
+            view.list.setCurrentRow(0)
+
+    def _fill_genres(self):
+        names = sorted({str(g.genre).strip() for g in self.all_games if getattr(g, 'genre', '')},
+                       key=str.casefold)
+        old = self.genre.currentData()
+        with QSignalBlocker(self.genre):
+            self.genre.clear()
+            self.genre.addItem("All genres", "")
+            for name in names:
+                self.genre.addItem(name, name)
+            self.genre.setCurrentIndex(max(0, self.genre.findData(old)))
+        self.genre.setEnabled(bool(names))
+        self.genre.setToolTip(self.genre.currentText())
+
+    def _reset_filters(self):
+        # Keep sort and view preferences. Publish a single filtered projection.
+        with QSignalBlocker(self.toolbar), QSignalBlocker(self.genre):
+            self.toolbar.search.clear()
+            self.toolbar.system_filter.setCurrentIndex(0)
+            self.toolbar.favorites_only.setChecked(False)
+            self.toolbar.recent_only.setChecked(False)
+            self.genre.setCurrentIndex(0)
+        self._direct_platform_id = None
+        self._mark_browsing_order_changed()
+        self.refresh()
+        self._focus_search()
+
+    def _empty_action(self):
+        if self.all_games:
+            self._reset_filters()
+        else:
+            self.toolbar.bulk_import_button.click()
+
+    def _select_game(self, game):
+        self.grid.select_game(game)
+        self.play_bar.filtered = game is not None and self.grid._selection < 0
+        self.play_bar.sync()
+        # Keep the three views synchronized without re-entering show_game or
+        # scanning an entire library for each arrow-key press.
+        for view in (self.details_view, self.compact_view):
+            if view.list.currentRow() != self.grid._selection:
+                with QSignalBlocker(view.list):
+                    view.list.setCurrentRow(self.grid._selection)
+
+    def _update_summary(self):
+        count, total = len(self.grid.games), len(self.all_games)
+        active = bool(self._direct_platform_id or self.toolbar.search.text()
+                      or self.toolbar.system_filter.currentIndex() > 0 or self.genre.currentData()
+                      or self.toolbar.favorites_only.isChecked() or self.toolbar.recent_only.isChecked())
+        self.reset_filters.setEnabled(active)
+        self.caption.setText((f"{count:,} of {total:,}" if active else f"{count:,}")
+                             + (" game" if total == 1 else " games"))
+        self.toolbar.random_button.setEnabled(count > 0)
+        self.genre.setToolTip(self.genre.currentText())
+        self.results.setCurrentWidget(self.library_view_stack if count else self.empty)
+        self.play_bar.filtered = self.details.current_game is not None and self.grid._selection < 0
+        self.play_bar.sync()
+        self.play_bar.setVisible(bool(count) or self.play_bar._running)
+        if not count:
+            if self._busy:
+                title, hint = "Finding games…", "Scanning your saved folders. You can keep using RetroVault."
+            elif total:
+                title, hint = "No games match", "Try a shorter title or clear the filters to see your full Library."
+            else:
+                title, hint = "Add your first games", "Choose a folder of games. RetroVault remembers the folder and leaves your files in place."
+            self.empty_title.setText(title)
+            self.empty_hint.setText(hint)
+            self.empty_button.setVisible(not self._busy)
+            self.empty_button.setText("Clear filters" if total else "Choose a game folder…")
 
     def reload_library(self):
         if self.discovery_jobs is not None:
@@ -726,6 +845,7 @@ class GalleryView(QWidget):
         if index < 0:
             return False
 
+        self.genre.setCurrentIndex(0)
         self.toolbar.search.clear()
         self.toolbar.favorites_only.setChecked(
             favorites_only
@@ -802,6 +922,7 @@ class GalleryView(QWidget):
                 False
             )
 
+        self._fill_genres()
         self.refresh(preserve_order=preserve_initial_order)
 
 
@@ -888,6 +1009,10 @@ class GalleryView(QWidget):
             ]
 
 
+        genre = self.genre.currentData()
+        if genre:
+            games = [game for game in games if str(getattr(game, "genre", "")).strip() == genre]
+
         if self.toolbar.favorites_only.isChecked():
 
             games = [
@@ -934,6 +1059,7 @@ class GalleryView(QWidget):
         selected = self.details.current_game
         identity = game_identity(selected) if selected is not None else None
         self.grid.update_games(games)
+        self._update_summary()
         for view in (self.details_view, self.compact_view):
             previous = view.list.blockSignals(True)
             try:
@@ -1031,6 +1157,7 @@ class GalleryView(QWidget):
             self.details.show_game(
                 game
             )
+            self.grid.reveal()
 
     def apply_display_preferences(self, preferences):
         """Apply display state only; never rescan, persist or change game policy."""
@@ -1077,6 +1204,9 @@ class GalleryView(QWidget):
         self.toolbar.cancel_discovery_requested.connect(jobs.cancel)
 
     def _discovery_busy(self, busy):
+        self._busy = busy
+        self.toolbar.set_scanning(busy)
+        self._update_summary()
         self.toolbar.bulk_import_button.setEnabled(not busy)
         self.toolbar.cancel_discovery_button.setEnabled(busy and not self.discovery_jobs.committing)
         self.toolbar.refresh_button.setEnabled(True)

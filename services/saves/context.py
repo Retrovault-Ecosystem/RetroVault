@@ -4,10 +4,27 @@ import hashlib
 from pathlib import Path
 
 from config.paths import data_home
-from services.emulators.models import selected_backend, executable_path, SNES9X
+from services import file_guard as guard
+from services.emulators.models import DIRECT, SNES9X, executable_path, selected_backend
 from services.retroarch.core_resolver import CoreResolver
 from services.saves.policy import SavePolicy
 from services.saves.recovery import SaveTarget
+
+
+def _digest(path):
+    # Installed interpreters and cores may have a deliberate version alias.
+    # Pin its target while hashing and check the mapping again before returning.
+    try:
+        resolved = path.resolve(strict=True)
+        with guard.directory(resolved.parent) as parent:
+            with guard.regular(parent.fd, resolved.name, single=False) as (handle, info):
+                digest = guard.fingerprint(handle.fileno(), info.st_size)
+                if path.resolve(strict=True) != resolved:
+                    raise guard.Changed('The runtime or cartridge changed during verification.')
+            parent.check()
+            return digest.hex()
+    except FileNotFoundError as exc:
+        raise ValueError('Save recovery requires a regular cartridge and runtime.') from exc
 
 
 @dataclass(frozen=True)
@@ -26,8 +43,7 @@ class SaveContext:
         if root is None or path.parent != root.absolute():
             raise ValueError('Select an existing save from the displayed destination.')
         return SaveTarget(path, self.local_file_id, self.backend, self.core, kind,
-                          hashlib.sha256(self.runtime.read_bytes()).hexdigest(),
-                          hashlib.sha256(self.rom.read_bytes()).hexdigest())
+                          _digest(self.runtime), _digest(self.rom))
 
 
 def save_context(game, config, policy=None):
@@ -38,6 +54,8 @@ def save_context(game, config, policy=None):
     if rom.suffix.lower() not in ('.nes', '.sfc', '.smc', '.md', '.gen', '.bin', '.sms') or not rom.is_file():
         raise ValueError('Save management currently requires an existing loose cartridge file.')
     backend = selected_backend(config, getattr(game, 'rvdb_platform_id', ''))
+    if backend == DIRECT:
+        raise ValueError('Use the running managed Libretro session to save or restore emulator states.')
     if backend == SNES9X:
         runtime = Path(executable_path(config.get('emulation', {}).get('snes9x_executable', '')))
         root = data_home() / 'retrovault/emulators/snes9x' / hashlib.sha256(identity.encode()).hexdigest()

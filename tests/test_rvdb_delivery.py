@@ -18,6 +18,34 @@ def put(path, label):
 def install(source, target, data):
     return install_bundle(source, target, expected_sha256=sha(data), producer_commit=COMMIT)
 
+
+@pytest.mark.parametrize('suffix', ['.delivery.lock', '.rollback.json'])
+@pytest.mark.parametrize('rollback', [False, True])
+def test_delivery_refuses_rebound_lock_or_checkpoint(tmp_path, monkeypatch, suffix, rollback):
+    from services import file_guard as guard
+    target, source = tmp_path/'active.json', tmp_path/'next.json'
+    old, new = put(target, 1), put(source, 2)
+    if rollback:
+        install(source, target, new)
+    victim = tmp_path / (target.name + suffix)
+    rename = guard.rename
+
+    def change(src_fd, src, dst_fd, dest, flags):
+        if dest == target.name:
+            victim.rename(tmp_path/'before')
+            victim.write_bytes(b'other')
+        rename(src_fd, src, dst_fd, dest, flags)
+
+    monkeypatch.setattr(guard, 'rename', change)
+    with pytest.raises(guard.Changed):
+        if rollback:
+            rollback_bundle(target)
+        else:
+            install(source, target, new)
+    assert target.read_bytes() == (new if rollback else old)
+    assert victim.read_bytes() == b'other'
+    assert not list(tmp_path.glob('*.partial'))
+
 def test_roundtrip_and_repeated_install_preserve_original_backup(tmp_path):
     target, source = tmp_path/'active.json', tmp_path/'candidate.json'
     old, new = put(target, 1), put(source, 2)
@@ -38,11 +66,11 @@ def test_failed_activation_preserves_active_and_allows_rollback(tmp_path,monkeyp
     import services.rvdb.delivery as delivery
     target, source = tmp_path/'active.json', tmp_path/'candidate.json'
     old,new=put(target,1),put(source,2)
-    replace=delivery.os.replace
-    def fail(src,dst):
-        if dst==target: raise OSError('activation failed')
-        return replace(src,dst)
-    monkeypatch.setattr(delivery.os,'replace',fail)
+    rename=delivery.guard.rename
+    def fail(fd,src,parent,dst,flags):
+        if dst==target.name: raise OSError('activation failed')
+        return rename(fd,src,parent,dst,flags)
+    monkeypatch.setattr(delivery.guard,'rename',fail)
     with pytest.raises(OSError):install(source,target,new)
     assert target.read_bytes()==old
     assert not list(tmp_path.glob('.rvdb-stage-*'))
@@ -55,7 +83,7 @@ def test_corrupt_checkpoint_is_not_activated(tmp_path):
     with pytest.raises(ValueError):rollback_bundle(target)
     assert target.read_bytes()==new
 
-@pytest.mark.parametrize('operation',['write','flush','fsync','replace'])
+@pytest.mark.parametrize('operation',['write','flush','fsync','rename'])
 @pytest.mark.parametrize('phase',['checkpoint','activation'])
 def test_publication_failures_preserve_active_and_remove_staging(tmp_path,monkeypatch,operation,phase):
     import services.rvdb.delivery as delivery
@@ -67,16 +95,16 @@ def test_publication_failures_preserve_active_and_remove_staging(tmp_path,monkey
             return publish(path,payload,**kwargs)
         with monkeypatch.context() as m:
             def fail(*args,**kwargs):raise OSError('injected '+operation)
-            if operation in ('fsync','replace'):
-                m.setattr(delivery.os,operation,fail)
+            if operation in ('fsync','rename'):
+                m.setattr(delivery.guard.os if operation == 'fsync' else delivery.guard, operation, fail)
             else:
-                original=delivery.tempfile.NamedTemporaryFile
+                original=delivery.guard.os.fdopen
                 class File:
                     def __init__(self,*a,**kw):self.inner=original(*a,**kw)
                     def __enter__(self):self.inner.__enter__();return self
                     def __exit__(self,*a):return self.inner.__exit__(*a)
                     def __getattr__(self,name):return fail if name==operation else getattr(self.inner,name)
-                m.setattr(delivery.tempfile,'NamedTemporaryFile',File)
+                m.setattr(delivery.guard.os,'fdopen',File)
             return publish(path,payload,**kwargs)
     monkeypatch.setattr(delivery,'_publish',injected)
     with pytest.raises(OSError):install(source,target,new)

@@ -10,13 +10,14 @@ from services.retroarch import CoreResolver, LaunchDiagnostics, LaunchValidator
 from services.retroarch.launcher import RetroArchLauncher
 from services.retroarch.archive_runtime import ArchiveRuntime
 from services.cheats import CheatService
-from services.emulators.models import selected_backend, SNES, SNES9X, StandaloneRequest
+from services.emulators.models import DIRECT, SNES9X, LibraryDirectRequest, StandaloneRequest, selected_backend
 from services.emulators.session import EmulatorSession
 
 
 class GameLaunchController:
     def __init__(self, *, launcher=None, process_lifecycle=None, archive_runtime=None,
-                 cheat_service=None, config_loader=None):
+                 cheat_service=None, config_loader=None, direct_request=None):
+        self.direct_request = direct_request  # in-memory only; never read from settings
         self.config_loader = config_loader or ConfigLoader()
         self.config = self.config_loader.load()
         self.core_resolver = CoreResolver(self.config)
@@ -253,8 +254,18 @@ class GameLaunchController:
             cheats
         )
 
-    def _launch(self):
+    def _core_settings_failed(self, error):
+        self.last_result = {'success': False, 'error': str(error)}
+        self._set_launch_status(f'Unable to load core settings: {error}')
 
+    def _launch_settings(self, platform_id, expected=None):
+        current = self.config_loader.load()
+        backend = selected_backend(current, platform_id)
+        if expected is not None and backend != expected:
+            raise ValueError('The emulator changed during selection. Launch the game again.')
+        return current, backend
+
+    def _launch(self):
 
         if not self.current_game:
 
@@ -290,11 +301,20 @@ class GameLaunchController:
         )
 
         platform_id = getattr(launch_game, 'rvdb_platform_id', '')
-        if platform_id == SNES:
-            current_config = self.config_loader.load()
-            if selected_backend(current_config, platform_id) == SNES9X:
-                self._launch_standalone(launch_game, current_config)
-                return
+        if self.direct_request is not None:
+            self._launch_direct(launch_game, selected_variant)
+            return
+        try:
+            current_config, backend = self._launch_settings(platform_id)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            self._core_settings_failed(exc)
+            return
+        if backend == DIRECT:
+            self._launch_managed_libretro(launch_game, selected_variant)
+            return
+        if backend == SNES9X:
+            self._launch_standalone(launch_game, current_config)
+            return
 
         archive_member = ""
 
@@ -416,16 +436,17 @@ class GameLaunchController:
 
 
 
-        # Re-read directory settings without changing the active launcher's command.
+        # A chooser can stay open while settings change. Never launch a
+        # different backend with the first backend's selected files.
         try:
-            current_config = self.config_loader.load()
+            current_config, _ = self._launch_settings(platform_id, expected=backend)
             self.core_resolver.core_directory = current_config.get("retroarch", {}).get("cores", {}).get("directory", "")
             resolution = self.core_resolver.resolve(
                 launch_game.core,
                 platform_id=getattr(launch_game, "rvdb_platform_id", ""),
             )
         except (OSError, ValueError, TypeError, AttributeError) as exc:
-            self._set_launch_status(f"Unable to load core settings: {exc}")
+            self._core_settings_failed(exc)
             if self.process_lifecycle is not None:
                 self.process_lifecycle.launch_failed()
             return
@@ -572,6 +593,62 @@ class GameLaunchController:
 
 
         self._complete_launch(launch_game, launch_result, 'RetroArch')
+
+    def _launch_direct(self, game, selected_variant):
+        from services.emulators.direct_handoff import DirectLaunchHandoff
+        from services.emulators.models import NES, DirectLaunchRequest
+        handoff = self.direct_request
+        if type(handoff) not in (DirectLaunchRequest, DirectLaunchHandoff):
+            raise ValueError('Invalid direct-runtime request.')
+        if getattr(game, 'rvdb_platform_id', '') != NES:
+            raise ValueError('D1 direct runtime supports NES only.')
+        if type(handoff) is DirectLaunchRequest:
+            handoff.validate()
+            raise ValueError('Direct runtime admission and isolated launch are not yet qualified.')
+        # Phase 4 passes the selected physical edition to its adapter. Require an
+        # explicit file and ID here because the shared resolver can inherit a ROM.
+        if (not isinstance(selected_variant, dict)
+                or type(selected_variant.get('rom')) is not str
+                or not selected_variant['rom'].strip()
+                or type(selected_variant.get('local_file_id')) is not str
+                or not selected_variant['local_file_id']):
+            raise ValueError('D1 requires an explicit physical NES edition.')
+        launch_direct = getattr(self.launcher, 'launch_direct', None)
+        if not callable(launch_direct):
+            raise ValueError('Direct session adapter is unavailable.')
+        plan = handoff.plan_for(game.rom, game.local_file_id)
+        if self.process_lifecycle is not None:
+            self.process_lifecycle.launch_requested(game.rvdb_platform_id)
+        self._complete_launch(game, launch_direct(plan), 'direct libretro')
+
+    def _launch_managed_libretro(self, game, selected_variant):
+        if (type(selected_variant) is not dict or type(selected_variant.get('rom')) is not str
+                or not selected_variant['rom'].strip() or type(selected_variant.get('local_file_id')) is not str
+                or not selected_variant['local_file_id'].strip()
+                or selected_variant['rom'] != game.rom or selected_variant['local_file_id'] != game.local_file_id):
+            raise ValueError('Managed Libretro requires an explicit physical Library edition.')
+        launch_direct = getattr(self.launcher, 'launch_direct', None)
+        if not callable(launch_direct):
+            raise ValueError('Managed Libretro session adapter is unavailable.')
+        source = Path(game.rom).expanduser().resolve(strict=True)
+        archive = None
+        if source.suffix.lower() == '.7z':
+            if getattr(self.launcher, 'managed_archives', False) is not True:
+                raise ValueError('This managed runtime requires a loose cartridge file.')
+            from services.emulators.managed_archive import resolve_archive
+            archive = resolve_archive(str(source), game.rvdb_platform_id, self._select_archive_member)
+            if archive is None:
+                self._set_launch_status('Launch cancelled.')
+                return
+            try:
+                self._launch_settings(game.rvdb_platform_id, expected=DIRECT)
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                self._core_settings_failed(exc)
+                return
+        request = LibraryDirectRequest(game.rvdb_platform_id, game.local_file_id, str(source), archive)
+        if self.process_lifecycle is not None:
+            self.process_lifecycle.launch_requested(game.rvdb_platform_id)
+        self._complete_launch(game, launch_direct(request), 'managed Libretro')
 
     def _launch_standalone(self, game, config):
         from config.controller_preferences import from_config

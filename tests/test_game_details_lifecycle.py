@@ -341,8 +341,14 @@ def test_failed_startup_stop_recovers_real_owned_child(app, tmp_path, monkeypatc
     from services.presentation.process_lifecycle import ProcessLifecycleAdapter
     from controllers.game_launch_controller import GameLaunchController
 
+    monkeypatch.setenv('HOME', str(tmp_path))
     for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'):
         monkeypatch.setenv(key, str(tmp_path / key))
+    # Exercise the real Wayland configuration path without depending on a user installation.
+    if backend == 'retroarch':
+        primary = tmp_path / 'XDG_CONFIG_HOME/retroarch/retroarch.cfg'
+        primary.parent.mkdir(parents=True)
+        primary.write_text('video_driver = "gl"\n')
     program = tmp_path / 'controlled-emulator'
     program.write_text(f'#!{sys.executable}\nimport time\nprint("Using rewind buffer of 16 MiB", flush=True)\ntime.sleep(60)\n')
     program.chmod(0o755)

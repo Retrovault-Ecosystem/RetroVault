@@ -32,6 +32,40 @@ def legacy(root, path):
     return state, collections, presentation
 
 
+@pytest.mark.parametrize('index,filename', [
+    (0, 'library-state.json'), (1, 'collections.json'), (2, 'presentation-state.json')])
+@pytest.mark.parametrize('edit', ['settings', 'backup', 'old-temporary'])
+def test_competing_changes_during_migration(tmp_path, monkeypatch, index, filename, edit):
+    from services import file_guard as guard
+    game = tmp_path/'game.nes'
+    store = legacy(tmp_path, game)[index]
+    path = tmp_path/filename
+    previous = path.read_bytes()
+    backup = path.with_name(filename + '.pre-identity.bak')
+    actual = guard.rename
+
+    def change(src_fd, src, dst_fd, destination, flags):
+        if destination == filename:
+            (path if edit == 'settings' else backup).write_bytes(b'newer copy')
+        actual(src_fd, src, dst_fd, destination, flags)
+
+    if edit == 'old-temporary':
+        unrelated = tmp_path/'unrelated'
+        unrelated.write_bytes(b'other')
+        for entry in (path, backup):
+            entry.with_name(entry.name + '.tmp').symlink_to(unrelated)
+        store.migrate_identities({str(game): 'local-file:one'})
+        assert unrelated.read_bytes() == b'other' and backup.read_bytes() == previous
+        assert all(entry.with_name(entry.name + '.tmp').is_symlink() for entry in (path, backup))
+    else:
+        monkeypatch.setattr(guard, 'rename', change)
+        with pytest.raises(guard.Changed):
+            store.migrate_identities({str(game): 'local-file:one'})
+        assert path.read_bytes() == (b'newer copy' if edit == 'settings' else previous)
+        assert backup.read_bytes() == (previous if edit == 'settings' else b'newer copy')
+    assert not list(tmp_path.glob('*.partial'))
+
+
 def test_migration_round_trip_preserves_missing_keys_and_backups(tmp_path):
     path = tmp_path / "game.nes"
     path.write_bytes(b"game")

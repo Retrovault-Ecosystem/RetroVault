@@ -1,15 +1,4 @@
-from pathlib import Path
-
-path = Path(
-    "tests/test_page_manager.py"
-)
-
-if path.exists():
-    text = path.read_text(
-        encoding="utf-8"
-    )
-else:
-    text = '''import pytest
+import pytest
 
 pytest.importorskip(
     "PyQt6"
@@ -33,14 +22,6 @@ def app():
         instance = QApplication([])
 
     return instance
-'''
-
-test_name = (
-    "test_page_manager_refreshes_page_before_activation"
-)
-
-if test_name not in text:
-    text += '''
 
 
 def test_page_manager_refreshes_page_before_activation(
@@ -111,9 +92,3 @@ def test_page_manager_supports_page_without_refresh_hook(
         manager.currentWidget()
         is page
     )
-'''
-
-path.write_text(
-    text,
-    encoding="utf-8",
-)

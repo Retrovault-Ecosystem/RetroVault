@@ -119,6 +119,25 @@ class SettingsService:
             import sys
             if sys.platform != 'linux':
                 raise ValueError('The Snes9x GTK adapter currently supports native Linux only.')
+        return self._save_emulation(values)
+
+    def save_direct_libretro(self, platforms):
+        from config.validation import validate_config
+
+        values = {'libretro_direct_platforms': platforms}
+        validate_config({'emulation': values})
+        if isinstance(self.config_loader, ConfigLoader) and self.config_loader.direct_selection_file is not None:
+            from services.emulators.models import NES, SNES
+            if not set(platforms) <= {NES, SNES}:
+                raise ValueError('The desktop trial supports NES and SNES.')
+            self.config_loader.load()
+            ConfigWriter(runtime_file=self.config_loader.direct_selection_file).write({'emulation': values})
+            return SettingsSaveResult(self.config_loader.load(), False, False)
+        return self._save_emulation(values)
+
+    def _save_emulation(self, values):
+        from config.loader import _merge_config
+
         config = self.config_loader.load()
         overrides = {'emulation': values}
         self.config_writer.update(overrides)
@@ -126,7 +145,6 @@ class SettingsService:
         try:
             effective = self.config_loader.load()
         except (OSError, ValueError) as exc:
-            from config.loader import _merge_config
             effective = _merge_config(config, overrides)
             refresh_error = str(exc)
         return SettingsSaveResult(effective, False, False, refresh_error)

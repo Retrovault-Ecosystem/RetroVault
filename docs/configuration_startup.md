@@ -104,9 +104,10 @@ save an empty Library or create the first source when a directory is supplied.
 The configured RetroArch executable must pass the existing validation when saving
 runtime settings; app startup itself does not require an installed emulator.
 
-ConfigWriter validates known fields and writes through a unique temporary file,
-flush/fsync and atomic replacement. It preserves unrelated keys. Filesystem errors
-are reported in Settings; malformed configuration is never silently reset. Startup
+ConfigWriter locks the configuration directory while merging an update. It
+preserves unrelated keys and checks the original version again at publication.
+If another window changed the file, reload Settings before saving again.
+Filesystem errors are reported in Settings. Malformed configuration stays in place. Startup
 shows the failing file/field and exits before Library construction on invalid
 configuration. Correct the file and restart. This is not a multi-process transaction
 or a synchronization service.
@@ -141,6 +142,10 @@ The launcher reads one fresh configuration snapshot for package roots and primar
 selection for each launch. The shared executable remains the one selected at window
 construction. Separate UI operations may reload settings; there is no global frozen
 configuration and no promise of atomic external edits spanning multiple user stores.
+
+If the emulator changes while an archive or cheat picker is open, RetroVault
+stops that launch. Launch again to use the updated emulator and its save
+locations. A failed settings read or cancelled launch leaves play history alone.
 
 ## RetroArch primary configuration
 
@@ -178,6 +183,56 @@ Existing explicitly saved artwork and asset paths are honored as written.
 No new platforms, artwork, shaders, RVDB schemas, identity migration, background
 scanning, installer distribution, hot executable switching, automatic downloads,
 cross-platform qualification or cloud/multi-process synchronization are included.
+
+## Saves and recovery
+
+Quit the game normally. In the Library, select the game, open **Saves and
+recovery** and choose the physical edition if prompted. This screen supports
+registered loose cartridges with separate RetroArch storage or native Snes9x.
+For [Managed Libretro](managed_libretro.md), use the running game's save-state
+controls. Archive launches keep their existing save routing.
+
+1. For RetroArch, **Use separate saves for this edition** is optional. It starts
+   with empty folders the first time. Returning to RetroArch's folders keeps
+   both sets of files. Enabling separate storage again reuses that edition's
+   files. Nothing is automatically moved, copied or merged.
+2. Select an existing in-game save or emulator state. **Show folders** reveals
+   the locations. **Back up save** creates a `.rvsave` under
+   `$XDG_DATA_HOME/retrovault/save-backups` (normally
+   `~/.local/share/retrovault/save-backups`).
+3. Choose **Restore backup** to replace the selected file. RetroVault checks
+   the backup against the edition, cartridge, emulator, core, file type and
+   destination before asking for confirmation. Review the sizes. After approval,
+   RetroVault saves the current contents first and shows that safety backup's
+   location. Select it to undo the restore.
+
+The limits are **8 MiB** for in-game saves and **32 MiB** for emulator states.
+Oversized saves stay in place. Earlier RetroVault version 1 backups remain
+readable within those limits. Invalid, mismatched or oversized backups stop
+before replacement. Recovery requires an existing destination. It cannot
+convert another emulator's save format or authenticate a third-party backup.
+
+Close the game before restoring. The confirmation dialog leaves the application
+responsive. Restore rechecks the original file and folder after confirmation,
+verifies the safety archive, then checks the archive again as the save changes.
+If another writer changes a file, refresh **Saves and recovery** and check both
+versions. Keep any partial or recovery path named in the message until reviewed.
+Do not delete it to force a retry. An edition that uses managed saves keeps
+the [separate Managed Libretro recovery rules](managed_libretro.md#recovery).
+
+## Cached 7z launches
+
+For the regular RetroArch route, RetroVault checks the selected archive member
+again at launch. A cached copy needs the current size and CRC. A damaged copy
+is rebuilt from the selected member, and entries without a CRC are extracted
+afresh. Only a successful, checked extraction replaces a cache entry. The
+original archive stays in place and remains the Library identity.
+
+The Linux reader accepts 7z files up to 16 GiB. Listings are limited to 4 MiB,
+8,192 entries and 16 KiB per record. The output limit is 128 MiB per cartridge,
+or 16 GiB for `.bin`, `.chd` and `.iso` images. Listing and extraction have
+30-second and 120-second process deadlines. Slow filesystem calls can delay
+cleanup. CRC detects accidental corruption and does not authenticate the source.
 
 
 ## Milestone #7 qualification and closure
@@ -264,7 +319,8 @@ Persistence retains existing atomic per-file writes and retryable identity migra
 If a later write or preparation step fails, earlier source/identity writes may already
 be durable; the UI reports this and asks for a retry. It does not promise a cross-file
 rollback. Archive discovery listing has a 30-second timeout and terminates only its
-owned listing process on cancellation. Launch-time archive extraction is unchanged.
+owned listing process on cancellation. See [cached 7z launches](#cached-7z-launches)
+for the separate extraction checks.
 Cancellation is cooperative: a blocking filesystem call or canonicalization phase may
 delay acknowledgement. Final publication and rendering still run on the UI thread.
 See the [Milestone #3 record](usqe_milestone3_responsive_discovery.md) for measured limits.

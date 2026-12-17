@@ -1,13 +1,17 @@
-from config.paths import cache_home
 """Disposable archive classification cache; never used to validate launches."""
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
+
+from config.paths import cache_home
+from services.retroarch.archive_runtime import ArchiveRuntime
 
 
 class ArchiveScanCache:
     VERSION = 1
+    MAX_BYTES = 32 * 1024 * 1024
 
     def __init__(self, path=None):
         cache_root = cache_home()
@@ -15,10 +19,18 @@ class ArchiveScanCache:
         self.entries = {}
         self.dirty = False
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data.get("version") == self.VERSION and isinstance(data.get("entries"), dict):
+            info = self.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > self.MAX_BYTES:
+                return
+            with self.path.open('rb') as handle:
+                raw = handle.read(info.st_size + 1)
+            if len(raw) != info.st_size:
+                return
+            data = json.loads(raw.decode('utf-8'))
+            if (isinstance(data, dict) and type(data.get('version')) is int
+                    and data['version'] == self.VERSION and isinstance(data.get('entries'), dict)):
                 self.entries = data["entries"]
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, RecursionError):
             pass
 
     @staticmethod
@@ -35,7 +47,7 @@ class ArchiveScanCache:
         key = str(path)
         entry = self.entries.get(key)
         if (isinstance(entry, dict) and entry.get("signature") == signature
-                and isinstance(entry.get("member"), str) and entry["member"]):
+                and ArchiveRuntime.playable_name(entry.get('member'))):
             return entry["member"]
         member = runtime.preferred_member(archive, **({"control": control} if control is not None else {}))
         # Missing tools, unreadable archives, or an archive being changed
@@ -54,14 +66,23 @@ class ArchiveScanCache:
             return
         temporary = None
         try:
+            if self.path.is_symlink():
+                return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                                              dir=self.path.parent, delete=False) as handle:
                 temporary = Path(handle.name)
-                json.dump({"version": self.VERSION, "entries": self.entries}, handle)
+                # Count ASCII bytes without flushing the buffer for each field.
+                size = 0
+                encoder = json.JSONEncoder(ensure_ascii=True)
+                for chunk in encoder.iterencode({"version": self.VERSION, "entries": self.entries}):
+                    size += len(chunk)
+                    if size > self.MAX_BYTES:
+                        return
+                    handle.write(chunk)
             os.replace(temporary, self.path)
             self.dirty = False
-        except OSError:
+        except (OSError, RecursionError):
             # Cache availability must never prevent library discovery.
             pass
         finally:

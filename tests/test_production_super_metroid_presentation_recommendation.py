@@ -1,8 +1,5 @@
-from config import ConfigLoader
-
 from services.presentation import (
     PresentationAssetReferenceResolver,
-    PresentationCompositionFactory,
     PresentationRecommendationManifest,
     PresentationRecommendationResolver,
 )
@@ -24,45 +21,20 @@ SNES_OVERLAY_REFERENCE = (
 )
 
 
-def production_resolver():
-    config = ConfigLoader().load()
-
-    shader_root = (
-        PresentationCompositionFactory
-        ._configured_directory(
-            config,
-            "shaders",
-        )
-    )
-
-    overlay_root = (
-        PresentationCompositionFactory
-        ._configured_directory(
-            config,
-            "overlays",
-        )
-    )
-
-    artwork_root = (
-        PresentationCompositionFactory
-        ._configured_directory(
-            config,
-            "artwork",
-        )
-    )
-
+def production_resolver(tmp_path):
+    # These tests qualify reference selection, not external asset deployment.
+    shader_root = tmp_path / "shaders"
+    overlay_root = tmp_path / "overlays"
+    for root, relative in ((shader_root, SNES_REFERENCE.split("://shaders/")[1]),
+                           (overlay_root, SNES_OVERLAY_REFERENCE.split("://overlays/")[1])):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("synthetic reference-resolution fixture")
     return PresentationRecommendationResolver(
-        catalog=(
-            PresentationRecommendationManifest()
-            .load()
-        ),
-        asset_resolver=(
-            PresentationAssetReferenceResolver(
-                shader_root=shader_root,
-                overlay_root=overlay_root,
-                artwork_root=artwork_root,
-            )
-        ),
+        catalog=PresentationRecommendationManifest().load(),
+        asset_resolver=PresentationAssetReferenceResolver(
+            shader_root=shader_root, overlay_root=overlay_root,
+            artwork_root=tmp_path / "artwork"),
     )
 
 
@@ -96,8 +68,8 @@ def test_super_metroid_has_no_independent_presentation_authority():
     assert profile.artwork == ""
 
 
-def test_snes_system_recommendation_resolves_to_native_crt():
-    profile = production_resolver().resolve(
+def test_snes_system_recommendation_resolves_to_native_crt(tmp_path):
+    profile = production_resolver(tmp_path).resolve(
         SNES
     )
 
@@ -114,8 +86,8 @@ def test_snes_system_recommendation_resolves_to_native_crt():
     assert profile.artwork == ""
 
 
-def test_super_metroid_inherits_snes_system_presentation():
-    profile = production_resolver().resolve(
+def test_super_metroid_inherits_snes_system_presentation(tmp_path):
+    profile = production_resolver(tmp_path).resolve(
         SNES,
         SUPER_METROID,
     )
@@ -133,8 +105,8 @@ def test_super_metroid_inherits_snes_system_presentation():
     assert profile.artwork == ""
 
 
-def test_unknown_snes_game_preserves_system_recommendation():
-    profile = production_resolver().resolve(
+def test_unknown_snes_game_preserves_system_recommendation(tmp_path):
+    profile = production_resolver(tmp_path).resolve(
         SNES,
         "game.unknown",
     )

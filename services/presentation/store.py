@@ -1,6 +1,6 @@
 from config.paths import config_file
 import json
-import os
+from services import file_guard as guard
 from dataclasses import replace
 from pathlib import Path
 
@@ -183,16 +183,13 @@ class PresentationStore:
             "games": {},
         }
 
-    def load(self):
-        if not self.presentation_file.is_file():
+    def load(self, *, _source=None):
+        source = _source or guard.Snapshot(self.presentation_file)
+        if source.data is None:
             return self._empty_data()
 
         try:
-            data = json.loads(
-                self.presentation_file.read_text(
-                    encoding="utf-8"
-                )
-            )
+            data = json.loads(source.data.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError(
                 "Invalid RetroVault presentation "
@@ -280,7 +277,11 @@ class PresentationStore:
         games=None,
         legacy_games=None,
         visual_tuning=None,
+        _source=None,
+        _migrate=False,
     ):
+        from services.library.identity_migration import write_store
+        source = _source or guard.Snapshot(self.presentation_file)
         default_profile = (
             default
             if default is not None
@@ -300,56 +301,19 @@ class PresentationStore:
             ),
         }
 
-        if legacy_games is None and self.presentation_file.exists():
-            legacy_games = self.load().get("legacy_games", {})
+        if source.data is not None and (legacy_games is None or visual_tuning is None):
+            previous = self.load(_source=source)
+            if legacy_games is None:
+                legacy_games = previous.get("legacy_games", {})
+            if visual_tuning is None:
+                visual_tuning = previous.get("visual_tuning")
         if legacy_games:
             payload_data["legacy_games"] = self._mapping_to_data(legacy_games)
-
-        if visual_tuning is None and self.presentation_file.exists():
-            visual_tuning = self.load().get("visual_tuning")
         if visual_tuning is not None:
             from .visual_tuning import validate_state
             payload_data["visual_tuning"] = validate_state(visual_tuning)
 
-        self.presentation_file.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        temporary = (
-            self.presentation_file.parent
-            / (
-                self.presentation_file.name
-                + ".tmp"
-            )
-        )
-
-        payload = json.dumps(
-            payload_data,
-            indent=2,
-            sort_keys=True,
-        ) + "\n"
-
-        try:
-            with temporary.open(
-                "w",
-                encoding="utf-8",
-            ) as handle:
-                handle.write(
-                    payload
-                )
-                handle.flush()
-                os.fsync(
-                    handle.fileno()
-                )
-
-            os.replace(
-                temporary,
-                self.presentation_file,
-            )
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+        write_store(source, payload_data, migrate=_migrate)
 
     @staticmethod
     def _shader_value(
@@ -381,9 +345,11 @@ class PresentationStore:
             shader
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         self.save(
+            _source=source,
             default=replace(
                 data["default"],
                 shader=shader,
@@ -400,9 +366,11 @@ class PresentationStore:
             overlay
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         self.save(
+            _source=source,
             default=replace(
                 data["default"],
                 overlay=overlay,
@@ -429,7 +397,8 @@ class PresentationStore:
             shader
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         systems = dict(
             data["systems"]
@@ -446,6 +415,7 @@ class PresentationStore:
         )
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=systems,
             games=data["games"],
@@ -469,7 +439,8 @@ class PresentationStore:
             overlay
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         systems = dict(
             data["systems"]
@@ -486,6 +457,7 @@ class PresentationStore:
         )
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=systems,
             games=data["games"],
@@ -509,7 +481,8 @@ class PresentationStore:
             shader
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         games = dict(
             data["games"]
@@ -526,6 +499,7 @@ class PresentationStore:
         )
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=data["systems"],
             games=games,
@@ -549,7 +523,8 @@ class PresentationStore:
             overlay
         )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         games = dict(
             data["games"]
@@ -566,6 +541,7 @@ class PresentationStore:
         )
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=data["systems"],
             games=games,
@@ -574,9 +550,11 @@ class PresentationStore:
     def clear_default_overlay(
         self,
     ):
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         self.save(
+            _source=source,
             default=replace(
                 data["default"],
                 overlay="",
@@ -598,7 +576,8 @@ class PresentationStore:
                 "must be a non-empty string."
             )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
         systems = dict(
             data["systems"]
         )
@@ -628,6 +607,7 @@ class PresentationStore:
             systems[platform_id] = updated
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=systems,
             games=data["games"],
@@ -647,7 +627,8 @@ class PresentationStore:
                 "Presentation game identity cannot be empty."
             )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
 
         profile = data["games"].get(
             game
@@ -678,6 +659,7 @@ class PresentationStore:
             )
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=data["systems"],
             games=games,
@@ -696,7 +678,8 @@ class PresentationStore:
                 "must be a non-empty string."
             )
 
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
         games = dict(
             data["games"]
         )
@@ -726,6 +709,7 @@ class PresentationStore:
             games[identity] = updated
 
         self.save(
+            _source=source,
             default=data["default"],
             systems=data["systems"],
             games=games,
@@ -748,8 +732,8 @@ class PresentationStore:
         self.load()
 
     def migrate_identities(self, mapping):
-        from services.library.identity_migration import backup_original
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
         games = dict(data["games"])
         legacy = dict(data.get("legacy_games", {}))
         for old, new in mapping.items():
@@ -763,16 +747,17 @@ class PresentationStore:
                 # Quarantine conflicts so clearing the new assignment cannot
                 # resurrect an old one on the next migration pass.
                 legacy[old] = games.pop(old)
-        if self.presentation_file.exists():
-            raw = json.loads(self.presentation_file.read_text(encoding="utf-8"))
+        if source.data is not None:
+            raw = json.loads(source.data)
             if games != data["games"] or raw.get("version") != self.VERSION:
-                backup_original(self.presentation_file)
-                self.save(default=data["default"], systems=data["systems"], games=games, legacy_games=legacy)
+                self.save(default=data["default"], systems=data["systems"], games=games, legacy_games=legacy,
+                          _source=source, _migrate=True)
 
     def set_visual_tuning(self, scope, identity, platform_id, values):
         from .visual_tuning import validate_values, validate_state
         from copy import deepcopy
-        data = self.load()
+        source = guard.Snapshot(self.presentation_file)
+        data = self.load(_source=source)
         tuning = deepcopy(data.get('visual_tuning', {'systems': {}, 'games': {}}))
         if scope not in ('systems', 'games'):
             raise ValueError('CRT scope must be systems or games.')
@@ -786,4 +771,4 @@ class PresentationStore:
             tuning[scope].pop(identity, None)
         validate_state(tuning)
         self.save(default=data['default'], systems=data['systems'], games=data['games'],
-                  legacy_games=data.get('legacy_games'), visual_tuning=tuning)
+                  legacy_games=data.get('legacy_games'), visual_tuning=tuning, _source=source)

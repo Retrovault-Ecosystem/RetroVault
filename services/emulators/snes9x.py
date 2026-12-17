@@ -1,18 +1,22 @@
 """Native Linux Snes9x GTK adapter, independent of RetroArch launch artifacts."""
 import configparser
+from contextlib import ExitStack
+import fcntl
 import hashlib
+import io
 import os
 from pathlib import Path
+import secrets
 import signal
-import shutil
 import subprocess
 import sys
 import time
-import tempfile
 
 from config.paths import RVDB_BUNDLE, config_home, data_home, runtime_directory
+from services import file_guard as guard
 from services.rvdb import RVDBService, RVDBError
 from services.retroarch.process_group import group_exists
+from services.saves.policy import reserve_saves
 from .models import SNES, executable_path
 
 
@@ -27,6 +31,7 @@ class Snes9xLauncher:
         self._group = None
         self.last_result = {}
         self._input_profile = None
+        self._save_access = ExitStack()
 
     @property
     def active_process(self):
@@ -40,12 +45,25 @@ class Snes9xLauncher:
         if not self.process_running():
             self._process = None
             self._group = None
+            self._save_access.close()
             self._cleanup_input_profile()
 
     def _cleanup_input_profile(self):
-        if self._input_profile is not None:
-            shutil.rmtree(self._input_profile)
-            self._input_profile = None
+        if self._input_profile is None:
+            return
+        path, root, folder, written = self._input_profile
+        self._input_profile = None
+        try:
+            with guard.directory(path.parent) as cache, cache.child(path.name) as profile:
+                pins = guard.scan(profile.fd, limit=3)
+                if (guard.inode(pins['.']) != root or 'snes9x' not in pins
+                        or guard.inode(pins['snes9x']) != folder
+                        or pins.keys() - {'.', 'snes9x', 'snes9x/snes9x.conf'}):
+                    raise guard.Changed('Controller profile changed')
+                guard.require('snes9x.conf', written, pins.get('snes9x/snes9x.conf'))
+                guard.remove_tree(cache, path.name, pins)
+        except (OSError, ValueError) as error:
+            self.last_result['cleanup_warning'] = f'Inspect retained controller profile {path}: {error}'
 
     def validate(self, request):
         if sys.platform != 'linux':
@@ -67,6 +85,10 @@ class Snes9xLauncher:
         return executable_path(request.executable), rom
 
     def prepare(self, request, rom):
+        with ExitStack() as held:
+            return self._prepare(request, rom, held)[:4]
+
+    def _prepare(self, request, rom, held):
         from services.input.mappings import snes9x_sections
         if self.process_running():
             raise ValueError('Cannot replace controls while a Snes9x session is running.')
@@ -80,15 +102,22 @@ class Snes9xLauncher:
         profile = config_home() / 'retrovault/emulators/snes9x' / key
         saves = data_home() / 'retrovault/emulators/snes9x' / key
         cache = runtime_directory('snes9x') / key
-        for root in ((saves, cache) if input_sections else (profile / 'snes9x', saves, cache)):
-            root.mkdir(parents=True, exist_ok=True)
+        save_dir = held.enter_context(guard.directory(saves, create=True))
+        cache_dir = held.enter_context(guard.directory(cache, create=True))
         config_path = profile / 'snes9x/snes9x.conf'
         config = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=('#',), strict=False)
         config.optionxform = str
-        if config_path.exists():
+        try:
+            native = held.enter_context(guard.directory(config_path.parent, create=not input_sections,
+                                                        lock=fcntl.LOCK_SH if input_sections else fcntl.LOCK_EX))
+        except FileNotFoundError:
+            if not input_sections:
+                raise
+            native = None
+        before = native.info(config_path.name) if native else None
+        if before is not None:
             try:
-                with config_path.open(encoding='utf-8') as handle:
-                    config.read_file(handle)
+                config.read_string(native.read(config_path.name, expected=before).decode('utf-8'))
             except configparser.Error as exc:
                 raise ValueError(f'Invalid native Snes9x configuration: {config_path}') from exc
         if not config.has_section('Joypad 0'):
@@ -109,10 +138,21 @@ class Snes9xLauncher:
             'OpenGL': {'EnableCustomShaders': 'false', 'ShaderFile': ''},
             'Behavior': {'RewindBufferSize': '16'},
         }
+        checks = [cache_dir.check, save_dir.check]
         for folder in managed['Files'].values():
             if any(char in folder for char in '\n\r#'):
                 raise ValueError('Snes9x native directory paths cannot contain newlines or #.')
-            Path(folder).mkdir(parents=True, exist_ok=True)
+            directory = held.enter_context(save_dir.child(Path(folder).name, create=True))
+            checks.append(reserve_saves(directory) if Path(folder).name in ('sram', 'states')
+                          else directory.check)
+
+        def check_paths():
+            for check in checks:
+                check()
+            if native is not None:
+                native.check()
+                if input_sections:
+                    native.verify('snes9x.conf', before)
         for section, entries in managed.items():
             if not config.has_section(section):
                 config.add_section(section)
@@ -133,53 +173,77 @@ class Snes9xLauncher:
                     config.add_section(section)
                 for key, value in entries.items():
                     config.set(section, key, value)
-            self._input_profile = Path(tempfile.mkdtemp(prefix='controls-', dir=cache))
-            profile = self._input_profile
+            temporary = held.enter_context(cache_dir.child('controls-' + secrets.token_hex(16),
+                                                           create=True, exclusive=True))
+            destination = held.enter_context(temporary.child('snes9x', create=True, exclusive=True))
+            profile = temporary.path
             config_path = profile / 'snes9x/snes9x.conf'
-        temporary = config_path.with_suffix('.tmp')
+            self._input_profile = (profile, temporary.original, destination.original, None)
+        else:
+            destination = native
         try:
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open('w', encoding='utf-8') as handle:
-                config.write(handle)
-            os.replace(temporary, config_path)
+            text = io.StringIO()
+            config.write(text)
+            written = destination.write(config_path.name, text.getvalue().encode('utf-8'),
+                                        expected=None if input_sections else before, check=check_paths)
+            if input_sections:
+                self._input_profile = (profile, temporary.original, destination.original, written)
         except (OSError, ValueError):
             self._cleanup_input_profile()
             raise
-        finally:
-            temporary.unlink(missing_ok=True)
+
+        def ready():
+            check_paths()
+            destination.check()
+            destination.verify(config_path.name, written)
+
         env = dict(os.environ, XDG_CONFIG_HOME=str(profile), XDG_DATA_HOME=str(saves),
                    XDG_CACHE_HOME=str(cache), LC_ALL='C', LANGUAGE='C')
-        return env, cache / 'session.log', config_path, saves
+        return env, cache / 'session.log', config_path, saves, cache_dir, ready
 
     def launch(self, request):
         if self.process_running():
             return {'success': False, 'error': 'Another Snes9x session is running.'}
         self.clear_exited_process()
         executable, rom = self.validate(request)
-        env, log_path, config_path, saves = self.prepare(request, rom)
-        result = {'success': False, 'backend': 'snes9x', 'rom': str(rom),
-                  'config': str(config_path), 'saves': str(saves), 'log': str(log_path)}
-        self.last_result = result
         try:
-            with log_path.open('wb') as log:
+            with ExitStack() as startup:
+                held = startup.enter_context(ExitStack())
+                env, log_path, config_path, saves, cache, ready = self._prepare(request, rom, held)
+                result = {'success': False, 'backend': 'snes9x', 'rom': str(rom),
+                          'config': str(config_path), 'saves': str(saves), 'log': str(log_path)}
+                self.last_result = result
+                name = log_path.name
+                entry = cache.write(name, b'', expected=cache.info(name), check=ready)
+                with guard.regular(cache.fd, name, expected=entry) as (pinned, _):
+                    log = os.open(f'/proc/self/fd/{pinned.fileno()}', os.O_RDWR | os.O_APPEND | os.O_CLOEXEC)
+                    startup.callback(os.close, log)
+                ready()
+                cache.verify(name, entry)
                 self._process = subprocess.Popen([executable, str(rom)], env=env, cwd=saves,
                                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                  start_new_session=True)
-            self._group = self._process.pid
-            deadline = time.monotonic() + self.startup_timeout
-            while time.monotonic() < deadline:
-                if self._process.poll() is not None:
-                    break
-                # A live empty GUI is not a successfully loaded game.
-                if self.ROM_LOADED in log_path.read_text(encoding='utf-8', errors='replace'):
-                    result['success'] = True
-                    result['pid'] = self._process.pid
-                    return result
-                time.sleep(0.05)
+                self._group = self._process.pid
+                self._save_access = held.pop_all()
+                deadline = time.monotonic() + self.startup_timeout
+                marker, tail, offset = self.ROM_LOADED.encode(), b'', 0
+                while time.monotonic() < deadline:
+                    if self._process.poll() is not None:
+                        break
+                    # Read the same open log as the child, never a replacement path.
+                    block = os.pread(log, 65536, offset)
+                    offset += len(block)
+                    if marker in tail + block:
+                        result['success'] = True
+                        result['pid'] = self._process.pid
+                        return result
+                    tail = (tail + block)[-len(marker):]
+                    if not block:
+                        time.sleep(0.05)
             result['error'] = f'Snes9x did not confirm ROM loading. See {log_path}'
             self.stop()
             return result
-        except (OSError, RuntimeError):
+        except (OSError, ValueError, RuntimeError):
             if self._process is not None:
                 self.stop()
             else:

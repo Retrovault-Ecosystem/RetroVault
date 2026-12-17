@@ -1,3 +1,4 @@
+from ui.widgets.browser_filter import BrowserFilter
 from PyQt6.QtCore import Qt
 from ui.library.details.game_details import (
     GameDetails,
@@ -209,9 +210,9 @@ class PlaylistsPage(QWidget):
         games_layout.addWidget(
             self.collection_title
         )
-        games_layout.addWidget(
-            self.game_list
-        )
+        self.list_filter = BrowserFilter(self.game_list, "Search this collection")
+        games_layout.addWidget(self.list_filter)
+        games_layout.addWidget(self.game_list)
         games_layout.addWidget(
             self.remove_game_button
         )
@@ -233,6 +234,9 @@ class PlaylistsPage(QWidget):
             content,
             1,
         )
+        self.play_bar = self.details.create_play_bar()
+        self.game_list.itemActivated.connect(lambda _: self.play_bar.open_info())
+        layout.addWidget(self.play_bar)
         layout.addWidget(
             self.status_label
         )
@@ -327,6 +331,10 @@ class PlaylistsPage(QWidget):
                 "No collections yet"
             )
             self.game_list.clear()
+            self.list_filter.edit.clear()
+            self.list_filter.refresh()
+            self._displayed_games = []
+            self.details.clear_game()
             self.status_label.setText(
                 "Create a collection to begin."
             )
@@ -401,6 +409,8 @@ class PlaylistsPage(QWidget):
         name,
     ):
         self.game_list.clear()
+        if not name or self.collection_title.text() != name:
+            self.list_filter.edit.clear()
         self._displayed_games = []
         self.details.clear_game()
         self._update_game_action()
@@ -443,6 +453,7 @@ class PlaylistsPage(QWidget):
                 label
             )
 
+        self.list_filter.refresh()
         count = len(games)
 
         self.status_label.setText(

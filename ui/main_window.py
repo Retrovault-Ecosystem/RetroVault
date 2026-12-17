@@ -7,6 +7,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import QEvent
 
 from PyQt6.QtWidgets import (
+    QApplication,
     QMainWindow,
     QWidget,
     QHBoxLayout,
@@ -23,6 +24,7 @@ from ui.pages.systems_page import SystemsPage
 from ui.pages.playlists_page import PlaylistsPage
 from ui.pages.overlays_page import OverlaysPage
 from ui.pages.visuals_page import NativeVisualsPage
+from ui.pages.media_paks import bind_media
 from ui.pages.shaders_page import ShadersPage
 from ui.pages.retroarch_page import RetroArchPage
 from ui.pages.settings_page import SettingsPage
@@ -91,13 +93,24 @@ class MainWindow(QMainWindow):
         self.process_lifecycle_timer.stop()
         return True
 
+    def _defer_game_exit(self, source):
+        # Ask before shutdown_runtime cancels discovery or starts save finalization.
+        # Session logout and mandatory cleanup do not depend on user interaction.
+        app = QApplication.instance()
+        session = getattr(self, 'emulator_session', None)
+        return (isinstance(session, EmulatorSession) and not app.isSavingSession()
+                and not app.closingDown() and session.confirm_managed_exit(source, self.close))
+
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Quit:
-            return not self.shutdown_runtime()
+        if event.type() == QEvent.Type.Quit and watched is QApplication.instance():
+            if self._defer_game_exit('app_quit') or not self.shutdown_runtime():
+                event.ignore()
+                return True
+            return False
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event):
-        if self.shutdown_runtime():
+        if not self._defer_game_exit('library_close') and self.shutdown_runtime():
             event.accept()
         else:
             event.ignore()
@@ -145,7 +158,7 @@ class MainWindow(QMainWindow):
             details.sync_process_session()
 
 
-    def __init__(self):
+    def __init__(self, *, managed_libretro=None):
 
         super().__init__()
 
@@ -186,7 +199,7 @@ class MainWindow(QMainWindow):
             )
         )
 
-        self.emulator_session = EmulatorSession(self.retroarch_launcher)
+        self.emulator_session = EmulatorSession(self.retroarch_launcher, managed_libretro=managed_libretro)
 
         self.hardware_runtime = (
             HardwareRuntimeOrchestrator(
@@ -487,6 +500,41 @@ class MainWindow(QMainWindow):
         )
 
         settings_page = SettingsPage()
+        media = self.pages.pages["RetroVault Visuals"]
+        preferences = bind_media(media, settings_page.settings_service, managed_libretro, self.pages.show_page)
+        def browse_creators():
+            media.tabs.setCurrentWidget(media.creators)
+            self.pages.show_page("RetroVault Visuals")
+
+        for gallery in (overlays_page, shaders_page):
+            gallery.media_button.clicked.connect(browse_creators)
+            gallery.media_button.show()
+        self.initial_theme = media.themes.saved
+        settings_page.appearance_button.clicked.connect(lambda: self.pages.show_page("RetroVault Visuals"))
+        settings_page.appearance_button.show()
+        movie_origin = 'Library'
+
+        def show_movie_options(game):
+            nonlocal movie_origin
+            movie_origin = 'Playlists' if self.pages.currentWidget() is playlists_page else 'Library'
+            media.tabs.setCurrentWidget(media.movies)
+            self.pages.show_page('RetroVault Visuals')
+            media.movies.show_game(game)
+
+        media.movies.back_requested.connect(lambda: self.pages.show_page(movie_origin))
+        for details in self._launch_status_details:
+            details.movies_requested.connect(show_movie_options)
+            details.bind_movies(preferences)
+            media.movies.folder_changed.connect(details.reload_movie_folders)
+        settings_page.set_managed_core_request_handler(
+            self.emulator_session.request_managed_core,
+            self.emulator_session.managed_libretro_can_request,
+        )
+        settings_page.set_managed_libretro_status_provider(
+            self.emulator_session.managed_libretro_status
+        )
+        for details in self._launch_status_details:
+            settings_page.managed_backend_changed.connect(details.refresh_backend)
         settings_page.library_preferences_previewed.connect(library_page.apply_display_preferences)
         settings_page.library_preferences_applied.connect(library_page.apply_display_preferences)
 
@@ -545,9 +593,11 @@ class MainWindow(QMainWindow):
         )
 
 
-        sidebar = Sidebar(
-            self.pages.show_page
-        )
+        self.sidebar = Sidebar(self.pages.show_page)
+        self.pages.currentChanged.connect(self._sync_navigation)
+        # Keep discovery cancellation, saves and the managed exit confirmation
+        # on the same path as a window-manager close.
+        self.sidebar.exit_requested.connect(self.close)
 
 
         container = QWidget()
@@ -566,9 +616,7 @@ class MainWindow(QMainWindow):
         )
 
 
-        layout.addWidget(
-            sidebar
-        )
+        layout.addWidget(self.sidebar)
 
         layout.addWidget(
             self.pages,
@@ -594,6 +642,13 @@ class MainWindow(QMainWindow):
             self.pages.show_page("Settings")
         if rvdb_resolver is None:
             self.statusBar().showMessage("RVDB unavailable. Install a validated bundle and restart; Library scanning is disabled.")
+
+    def _sync_navigation(self, index):
+        current = self.pages.widget(index)
+        for name, page in self.pages.pages.items():
+            if page is current:
+                self.sidebar.set_active_page(name)
+                break
 
     def _discovery_shutdown_ready(self):
         if getattr(self, '_close_after_discovery', False):

@@ -1,0 +1,386 @@
+{
+  "platform.nintendo.nes": {
+    "candidate_sha256": "6fee96b43ab5d5f71d19e42ca83d8f4970b68b20796c6d8b6a402868df0cc42d",
+    "content_bytes": 24592,
+    "request": {
+      "allow_viewport_updates": false,
+      "approved_build": {
+        "artifact": {
+          "filename": "fceumm_libretro.so",
+          "sha256": "11813e035cf5b2055025762677a1ce87424856f3784a5dbbdb51e825fa3a6e54",
+          "size": 4739024
+        },
+        "manifest_sha256": "8c91e7326c4be9bbd4ca0501dc573af1a43b571a844494f145c82b2bcac74aa6",
+        "source_commit": "ac0d00a7fc01166f84c7bac01d1084ebfd2b865e"
+      },
+      "content_path": "/d1/content/diagnostic.nes",
+      "content_sha256": "f3233ceb6cbdd6c7ccd41981c2365dbe3e0c231bd5f6276d1ae3232a3bb4ffd5",
+      "core_path": "/d1/core/fceumm_libretro.so",
+      "expected_library_version": "(SVN) ac0d00a7fc01166f84c7bac01d1084ebfd2b865e",
+      "expected_options": [
+        [
+          "fceumm_apu_1",
+          "enabled"
+        ],
+        [
+          "fceumm_apu_2",
+          "enabled"
+        ],
+        [
+          "fceumm_apu_3",
+          "enabled"
+        ],
+        [
+          "fceumm_apu_4",
+          "enabled"
+        ],
+        [
+          "fceumm_apu_5",
+          "enabled"
+        ],
+        [
+          "fceumm_apu_fds",
+          "100"
+        ],
+        [
+          "fceumm_apu_mmc5",
+          "100"
+        ],
+        [
+          "fceumm_apu_n163",
+          "100"
+        ],
+        [
+          "fceumm_apu_s5b",
+          "100"
+        ],
+        [
+          "fceumm_apu_vrc6",
+          "100"
+        ],
+        [
+          "fceumm_apu_vrc7",
+          "100"
+        ],
+        [
+          "fceumm_arkanoid_mode",
+          "mouse"
+        ],
+        [
+          "fceumm_aspect",
+          "8:7 PAR"
+        ],
+        [
+          "fceumm_game_genie",
+          "disabled"
+        ],
+        [
+          "fceumm_hdpacks",
+          "disabled"
+        ],
+        [
+          "fceumm_mouse_sensitivity",
+          "100"
+        ],
+        [
+          "fceumm_nospritelimit",
+          "disabled"
+        ],
+        [
+          "fceumm_ntsc_filter",
+          "disabled"
+        ],
+        [
+          "fceumm_overclocking",
+          "disabled"
+        ],
+        [
+          "fceumm_overscan_h_left",
+          "0"
+        ],
+        [
+          "fceumm_overscan_h_right",
+          "0"
+        ],
+        [
+          "fceumm_overscan_v_bottom",
+          "8"
+        ],
+        [
+          "fceumm_overscan_v_top",
+          "8"
+        ],
+        [
+          "fceumm_palette",
+          "default"
+        ],
+        [
+          "fceumm_ramstate",
+          "fill $ff"
+        ],
+        [
+          "fceumm_reducedmcpopping",
+          "disabled"
+        ],
+        [
+          "fceumm_region",
+          "Auto"
+        ],
+        [
+          "fceumm_removetrianglenoise",
+          "disabled"
+        ],
+        [
+          "fceumm_show_adv_sound_options",
+          "disabled"
+        ],
+        [
+          "fceumm_show_crosshair",
+          "enabled"
+        ],
+        [
+          "fceumm_sndlowpass",
+          "disabled"
+        ],
+        [
+          "fceumm_sndquality",
+          "Low"
+        ],
+        [
+          "fceumm_sndrate_hint",
+          "48KHz"
+        ],
+        [
+          "fceumm_sndstereodelay",
+          "disabled"
+        ],
+        [
+          "fceumm_sndvolume",
+          "7"
+        ],
+        [
+          "fceumm_swapduty",
+          "disabled"
+        ],
+        [
+          "fceumm_turbo_delay",
+          "3"
+        ],
+        [
+          "fceumm_turbo_enable",
+          "None"
+        ],
+        [
+          "fceumm_up_down_allowed",
+          "disabled"
+        ],
+        [
+          "fceumm_zapper_mode",
+          "clightgun"
+        ],
+        [
+          "fceumm_zapper_sensor",
+          "enabled"
+        ],
+        [
+          "fceumm_zapper_tolerance",
+          "6"
+        ],
+        [
+          "fceumm_zapper_trigger",
+          "enabled"
+        ]
+      ],
+      "platform_id": "platform.nintendo.nes",
+      "run_id": "unbound",
+      "selected_core": {
+        "filename": "fceumm_libretro.so",
+        "sha256": "11813e035cf5b2055025762677a1ce87424856f3784a5dbbdb51e825fa3a6e54",
+        "size": 4739024
+      }
+    },
+    "version": 1
+  },
+  "platform.nintendo.snes": {
+    "candidate_sha256": "e3bfb1562e465a5deb3fd433f214a05b70c44fb77a670d01cad944d3442f780b",
+    "content_bytes": 32768,
+    "request": {
+      "allow_viewport_updates": true,
+      "approved_build": {
+        "artifact": {
+          "filename": "snes9x_libretro.so",
+          "sha256": "18813c58df6cba5e0879f1bcab9a67657efa1e6cf5809b510066358632c8cf4b",
+          "size": 2743880
+        },
+        "manifest_sha256": "b9ba613ff5d1152189ddf748819fcd57335b517877a69035f907b069f5beb151",
+        "source_commit": "185488cd83aaf274752a742c94d45561cbecb7af"
+      },
+      "content_path": "/d1/content/diagnostic.sfc",
+      "content_sha256": "834e1122fa8e837153b53eeaec6355f30e0010741e1d3b1905e56248a63b34c6",
+      "core_path": "/d1/core/snes9x_libretro.so",
+      "expected_library_version": "1.63 185488cd83aaf274752a742c94d45561cbecb7af",
+      "expected_options": [
+        [
+          "snes9x_aspect",
+          "4:3"
+        ],
+        [
+          "snes9x_audio_interpolation",
+          "gaussian"
+        ],
+        [
+          "snes9x_blargg",
+          "disabled"
+        ],
+        [
+          "snes9x_block_invalid_vram_access",
+          "enabled"
+        ],
+        [
+          "snes9x_echo_buffer_hack",
+          "disabled"
+        ],
+        [
+          "snes9x_gfx_clip",
+          "enabled"
+        ],
+        [
+          "snes9x_gfx_transp",
+          "enabled"
+        ],
+        [
+          "snes9x_hires_blend",
+          "disabled"
+        ],
+        [
+          "snes9x_justifier1_color",
+          "Blue"
+        ],
+        [
+          "snes9x_justifier1_crosshair",
+          "4"
+        ],
+        [
+          "snes9x_justifier2_color",
+          "Pink"
+        ],
+        [
+          "snes9x_justifier2_crosshair",
+          "4"
+        ],
+        [
+          "snes9x_layer_1",
+          "enabled"
+        ],
+        [
+          "snes9x_layer_2",
+          "enabled"
+        ],
+        [
+          "snes9x_layer_3",
+          "enabled"
+        ],
+        [
+          "snes9x_layer_4",
+          "enabled"
+        ],
+        [
+          "snes9x_layer_5",
+          "enabled"
+        ],
+        [
+          "snes9x_lightgun_mode",
+          "Lightgun"
+        ],
+        [
+          "snes9x_overclock_cycles",
+          "disabled"
+        ],
+        [
+          "snes9x_overclock_superfx",
+          "100%"
+        ],
+        [
+          "snes9x_overscan",
+          "enabled"
+        ],
+        [
+          "snes9x_randomize_memory",
+          "disabled"
+        ],
+        [
+          "snes9x_reduce_sprite_flicker",
+          "disabled"
+        ],
+        [
+          "snes9x_region",
+          "ntsc"
+        ],
+        [
+          "snes9x_rifle_color",
+          "White"
+        ],
+        [
+          "snes9x_rifle_crosshair",
+          "2"
+        ],
+        [
+          "snes9x_sndchan_volume_1",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_2",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_3",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_4",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_5",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_6",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_7",
+          "100"
+        ],
+        [
+          "snes9x_sndchan_volume_8",
+          "100"
+        ],
+        [
+          "snes9x_superscope_color",
+          "White"
+        ],
+        [
+          "snes9x_superscope_crosshair",
+          "2"
+        ],
+        [
+          "snes9x_superscope_reverse_buttons",
+          "disabled"
+        ],
+        [
+          "snes9x_up_down_allowed",
+          "disabled"
+        ]
+      ],
+      "platform_id": "platform.nintendo.snes",
+      "run_id": "unbound",
+      "selected_core": {
+        "filename": "snes9x_libretro.so",
+        "sha256": "18813c58df6cba5e0879f1bcab9a67657efa1e6cf5809b510066358632c8cf4b",
+        "size": 2743880
+      }
+    },
+    "version": 1
+  }
+}

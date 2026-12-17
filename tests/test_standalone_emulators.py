@@ -139,9 +139,13 @@ def test_managed_profile_write_failure_removes_only_owned_temporary_files(native
     values = defaults()
     values['snes9x'] = dict(mode='managed', players=[dict(
         kind='keyboard', device={}, bindings=dict(DEFAULT_KEYS))])
-    def fail(*args):
-        raise OSError('replacement blocked')
-    monkeypatch.setattr('services.emulators.snes9x.os.replace', fail)
+    from services import file_guard as guard
+    actual = guard.rename
+    def fail(src_fd, src, dst_fd, dest, flags):
+        if dest == 'snes9x.conf':
+            raise OSError('replacement blocked')
+        actual(src_fd, src, dst_fd, dest, flags)
+    monkeypatch.setattr(guard, 'rename', fail)
     with pytest.raises(OSError, match='replacement blocked'):
         adapter.launch(replace(request, controller_preferences=values))
     assert permanent.read_bytes() == before
@@ -402,6 +406,71 @@ def test_missing_rvdb_bundle_is_actionable_native_failure(native, monkeypatch):
     with pytest.raises(ValueError, match='RVDB compatibility is unavailable'):
         adapter.launch(request)
     assert adapter.active_process is None
+
+
+@pytest.mark.parametrize('which', ['sram', 'states', 'session.log', 'snes9x.conf'])
+def test_external_redirect_cannot_receive_saves_or_logs(native, tmp_path, which):
+    adapter, request = native
+    _, log, config, root = adapter.prepare(request, Path(request.rom))
+    entry = {'session.log': log, 'snes9x.conf': config}.get(which, root/which)
+    outside = tmp_path/'other'
+    if entry.is_dir():
+        outside.mkdir()
+        foreign = outside/'save.srm'
+    else:
+        foreign = outside
+    foreign.write_bytes(b'personal')
+    if entry.exists():
+        entry.rename(entry.with_suffix('.before'))
+    entry.symlink_to(outside)
+    with pytest.raises((OSError, ValueError)):
+        adapter.launch(request)
+    assert not adapter.process_running()
+    assert foreign.read_bytes() == b'personal'
+
+
+def test_running_adapter_keeps_sram_and_states_locked(native):
+    adapter, request = native
+    result = adapter.launch(request)
+    assert result['success']
+    other = Snes9xLauncher()
+    with pytest.raises(BlockingIOError):
+        other.prepare(request, Path(request.rom))
+    assert adapter.stop()
+    assert other.prepare(request, Path(request.rom))[3] == Path(result['saves'])
+
+
+def test_cleanup_leaves_a_replaced_controls_directory_intact(native, tmp_path):
+    from config.controller_preferences import DEFAULT_KEYS, defaults
+    adapter, request = native
+    values = defaults()
+    values['snes9x'] = dict(mode='managed', players=[dict(
+        kind='keyboard', device={}, bindings=dict(DEFAULT_KEYS))])
+    _, _, config, _ = adapter.prepare(replace(request, controller_preferences=values), Path(request.rom))
+    transient = config.parent.parent
+    transient.rename(tmp_path / 'old')
+    config.parent.mkdir(parents=True)
+    config.write_bytes(b'other')
+    assert not adapter.stop()
+    assert 'retained' in adapter.last_result['cleanup_warning']
+    assert config.read_bytes() == b'other'
+    assert (tmp_path/'old/snes9x/snes9x.conf').is_file()
+
+
+def test_wrong_log_cannot_fake_success(native):
+    adapter, request = native
+    Path(request.executable).write_text(f'''#!{sys.executable}
+from pathlib import Path
+import os, time
+log = Path(os.environ['XDG_CACHE_HOME'])/'session.log'
+log.rename(log.with_suffix('.old'))
+log.write_bytes(b'Using rewind buffer of 16 MiB')
+time.sleep(30)
+''')
+    result = adapter.launch(request)
+    assert not result['success']
+    assert not adapter.process_running()
+    assert Path(result['log']).read_bytes().startswith(b'Using rewind buffer')
 
 
 def test_corrupt_native_profile_fails_without_overwriting_preferences(native):

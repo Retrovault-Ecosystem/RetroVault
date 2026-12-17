@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from config import ConfigLoader
 from services.retroarch.process_group import group_exists, terminate_group
 from services.retroarch.validator import LaunchValidator
@@ -131,6 +132,7 @@ class RetroArchLauncher:
         self._active_primary_config = None
         self._active_contain_config = None
         self._active_cheat_config = None
+        self._save_access = None
 
     @property
     def active_process(self):
@@ -144,6 +146,12 @@ class RetroArchLauncher:
         if self.process_running() or self._probe_running():
             self.cleanup_errors.append("Runtime resources remain in use by an owned process.")
             return
+        if getattr(self, '_save_access', None) is not None:
+            try:
+                self._save_access.close()
+                self._save_access = None
+            except OSError as exc:
+                self.cleanup_errors.append(f'Save directory cleanup: {exc}')
         try:
             self.primary_config_runtime.cleanup(self._active_primary_config)
             self._active_primary_config = None
@@ -452,9 +460,10 @@ class RetroArchLauncher:
             )
 
             from services.saves.policy import SavePolicy
-            save_values = SavePolicy().settings(
+            self._save_access = ExitStack()
+            save_values, check_saves = self._save_access.enter_context(SavePolicy().for_launch(
                 getattr(profile, 'local_file_id', ''), profile.core,
-                getattr(profile, 'source_rom', '') or profile.rom)
+                getattr(profile, 'source_rom', '') or profile.rom))
             session_kwargs = {'save_values': save_values} if save_values else {}
             session_config = (
                 self.session_config.create(
@@ -700,6 +709,7 @@ class RetroArchLauncher:
             )
 
         try:
+            check_saves()
             process = subprocess.Popen(
                 command,
                 start_new_session=True,

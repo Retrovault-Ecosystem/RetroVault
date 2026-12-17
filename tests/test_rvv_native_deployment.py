@@ -1,4 +1,4 @@
-import os
+from services import file_guard as guard
 from pathlib import Path
 
 import pytest
@@ -273,10 +273,9 @@ def test_redeploy_replaces_stale_package(
         / image.name
     ).read_bytes() == image.read_bytes()
 
-    assert not (
-        destination
-        / "obsolete-file.txt"
-    ).exists()
+    assert not (destination / "obsolete-file.txt").exists()
+    preserved, = destination.parent.glob(".classic.retrovault-preserved-*")
+    assert (preserved / "obsolete-file.txt").read_text() == "obsolete"
 
 
 def test_failed_final_replace_restores_previous_package(
@@ -322,42 +321,14 @@ def test_failed_final_replace_restores_previous_package(
         b"previous-image"
     )
 
-    real_replace = os.replace
+    real_rename = guard.rename
 
-    staging_name = (
-        ".classic.retrovault-staging"
-    )
+    def controlled_replace(src_fd, source, dst_fd, target, flags):
+        if source == ".classic.retrovault-staging" and target == "classic":
+            raise OSError("simulated final package replace failure")
+        return real_rename(src_fd, source, dst_fd, target, flags)
 
-    failed = False
-
-    def controlled_replace(
-        source,
-        target,
-    ):
-        nonlocal failed
-
-        source_path = Path(source)
-
-        if (
-            source_path.name == staging_name
-            and not failed
-        ):
-            failed = True
-
-            raise OSError(
-                "simulated final package replace failure"
-            )
-
-        return real_replace(
-            source,
-            target,
-        )
-
-    monkeypatch.setattr(
-        os,
-        "replace",
-        controlled_replace,
-    )
+    monkeypatch.setattr(guard, "rename", controlled_replace)
 
     with pytest.raises(
         OSError,
@@ -818,3 +789,58 @@ def test_native_deployment_includes_optional_runtime_descriptor(
         deployed.read_bytes()
         == runtime_descriptor.read_bytes()
     )
+
+
+def test_overlay_detects_last_instant_package_replacement(tmp_path, monkeypatch):
+    service, _, root, descriptor, _ = make_service(tmp_path)
+    package = root / "retrovault/nes/classic"
+    package.mkdir(parents=True)
+    (package / descriptor.name).write_bytes(b"before")
+    earlier = package.with_name("original")
+    real_rename = guard.rename
+
+    def swap(src_fd, name, dst_fd, target, flags):
+        if name == ".classic.retrovault-staging":
+            package.rename(earlier)
+            package.mkdir()
+            (package / "other.sav").write_bytes(b"latest")
+        return real_rename(src_fd, name, dst_fd, target, flags)
+
+    monkeypatch.setattr(guard, "rename", swap)
+    with pytest.raises(guard.Changed):
+        service.deploy(make_asset())
+    assert (earlier / descriptor.name).read_bytes() == b"before"
+    assert (package / "other.sav").read_bytes() == b"latest"
+    assert not (package / descriptor.name).exists()
+
+
+def test_overlay_wont_follow_redirect_into_another_package(tmp_path):
+    service, _, root, _, _ = make_service(tmp_path)
+    package = root / "retrovault/nes/classic"
+    package.parent.mkdir(parents=True)
+    unrelated = root / "other"
+    unrelated.mkdir()
+    (unrelated / "save").write_bytes(b"keep")
+    package.symlink_to(unrelated, target_is_directory=True)
+    with pytest.raises(ValueError):
+        service.deploy(make_asset())
+    assert list(unrelated.iterdir()) == [unrelated / "save"]
+
+
+def test_overlay_unknown_staging_content_retained_on_failure(tmp_path, monkeypatch):
+    service, _, root, _, _ = make_service(tmp_path)
+    stage = root / "retrovault/nes/.classic.retrovault-staging"
+    real_rename = guard.rename
+
+    def inject(src_fd, name, dst_fd, target, flags):
+        if name == stage.name:
+            (stage / "other").write_text("keep")
+            raise OSError("simulated publication failure")
+        return real_rename(src_fd, name, dst_fd, target, flags)
+
+    monkeypatch.setattr(guard, "rename", inject)
+    with pytest.raises(OSError, match="simulated publication") as error:
+        service.deploy(make_asset())
+    assert "Cleanup failed" in error.value.__notes__[0]
+    assert (stage / "other").read_text() == "keep"
+    assert not (stage.parent / "classic").exists()

@@ -54,3 +54,41 @@ def test_corrupt_or_unwritable_cache_does_not_block_scan(tmp_path):
     cache.path = path / 'impossible.json'
     cache.flush()
     assert cache.preferred_member(archive, runtime) == 'game.nes'
+
+
+def test_cache_budget_applies_before_parsing_and_publishing(tmp_path, monkeypatch):
+    path = tmp_path / 'cache.json'
+    path.write_bytes(b' ' * 500)
+    monkeypatch.setattr(ArchiveScanCache, 'MAX_BYTES', 128)
+    monkeypatch.setattr('services.library.archive_scan_cache.json.loads', Mock(side_effect=AssertionError))
+    cache = ArchiveScanCache(path)
+    assert cache.entries == {}
+    cache.entries['game'] = {'member': 'x' * 1000}
+    cache.dirty = True
+    cache.flush()
+    assert path.read_bytes() == b' ' * 500
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_unsafe_cached_member_is_reclassified_even_for_an_unchanged_file(tmp_path):
+    archive = tmp_path / 'game.7z'
+    archive.write_bytes(b'archive')
+    cache = ArchiveScanCache(tmp_path / 'cache.json')
+    cache.entries[str(archive)] = dict(signature=cache._signature(archive), member='../wrong.md')
+    runtime = Mock()
+    runtime.preferred_member.return_value = 'right.sfc'
+    assert cache.preferred_member(archive, runtime) == 'right.sfc'
+    runtime.preferred_member.assert_called_once_with(archive)
+
+
+def test_scan_neither_reads_nor_replaces_a_linked_cache(tmp_path):
+    original = tmp_path / 'original'
+    data = '{"version":1, "entries":{"stale":{}}}'
+    original.write_text(data)
+    link = tmp_path / 'cache'
+    link.symlink_to(original)
+    cache = ArchiveScanCache(link)
+    assert cache.entries == {}
+    cache.dirty = True
+    cache.flush()
+    assert link.is_symlink() and original.read_text() == data

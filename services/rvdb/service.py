@@ -47,6 +47,15 @@ class RVDBService:
             )
         )
 
+    @staticmethod
+    def validate_payload(payload: bytes) -> None:
+        """Check held bundle bytes without reopening a movable filesystem name."""
+        RVDBConsumer.decode(payload)
+
+    @property
+    def bundle_sha256(self) -> str:
+        return self._consumer.bundle_sha256
+
     @property
     def consumer(
         self,

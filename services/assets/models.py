@@ -1,5 +1,18 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from os import stat_result
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class AssetRevision:
+    """The previewed names, source inventory and nearest existing destination."""
+    source: Path
+    destination: Path
+    parent: tuple
+    base: Path
+    base_identity: tuple
+    entries: tuple[tuple[str, stat_result], ...]
+    digest: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -7,6 +20,7 @@ class AssetMove:
     category: str
     source: Path
     destination: Path
+    revision: AssetRevision | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -72,6 +86,7 @@ class AssetPackagePlan:
     file_count: int
     total_bytes: int
     errors: tuple[str, ...]
+    revision: AssetRevision | None = field(default=None, repr=False)
 
     @property
     def ready(self) -> bool:
@@ -96,6 +111,7 @@ class AssetLayoutMove:
     destination: Path
     file_count: int
     total_bytes: int
+    revision: AssetRevision | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

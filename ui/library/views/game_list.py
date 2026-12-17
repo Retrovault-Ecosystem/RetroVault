@@ -33,6 +33,10 @@ class GameListView(QListView):
         super().__init__()
         self.setModel(GameListModel(detailed, self))
         self.setUniformItemSizes(True)
+        self.setAlternatingRowColors(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.selectionModel().currentChanged.connect(lambda current, previous: self.currentRowChanged.emit(current.row()))
 
     def set_games(self, games):

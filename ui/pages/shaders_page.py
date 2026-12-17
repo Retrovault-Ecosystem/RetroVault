@@ -1,9 +1,12 @@
+from ui.widgets.browser_filter import BrowserFilter
 from services.library.presentation_studio import LibraryPresentationStudioService
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QFrame,
+    QScrollArea,
+    QSizePolicy,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -75,9 +78,9 @@ class ShadersPage(QWidget):
         )
 
         self.subtitle_label = QLabel(
-            "Browse locally installed "
-            "RetroArch shader presets."
+            "These filters change the look of games in RetroArch. A CRT filter gives the picture a classic TV look."
         )
+        self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setObjectName(
             "ShadersSubtitle"
         )
@@ -94,9 +97,9 @@ class ShadersPage(QWidget):
             Qt.TextInteractionFlag
             .TextSelectableByMouse
         )
-        self.path_label.setWordWrap(
-            True
-        )
+        self.path_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.path_label.setWordWrap(True)
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.count_label = QLabel()
         self.count_label.setObjectName(
@@ -104,6 +107,9 @@ class ShadersPage(QWidget):
         )
 
         self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status_label.setObjectName(
             "ShadersStatus"
         )
@@ -233,9 +239,16 @@ class ShadersPage(QWidget):
         layout.addLayout(
             path_row
         )
-        layout.addWidget(
-            self.count_label
-        )
+        self.list_filter = BrowserFilter(self.shader_list, "Search installed shaders")
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(14)
+        filter_row.addWidget(self.list_filter, 1)
+        filter_row.addWidget(self.count_label)
+        self.media_button = QPushButton("Browse Media Paks")
+        self.media_button.setToolTip("See selected creators and read what each collection includes.")
+        self.media_button.hide()
+        filter_row.addWidget(self.media_button)
+        layout.addLayout(filter_row)
 
         content = QHBoxLayout()
         content.setSpacing(20)
@@ -340,9 +353,8 @@ class ShadersPage(QWidget):
             "ShadersAssignmentTitle"
         )
 
-        details.addWidget(
-            assignment_label
-        )
+        assignment_label.setWordWrap(True)
+        details.addWidget(assignment_label)
         details.addWidget(
             self.default_button
         )
@@ -355,10 +367,13 @@ class ShadersPage(QWidget):
 
         details.addStretch(1)
 
-        content.addWidget(
-            details_frame,
-            2,
-        )
+        # Long asset details must not set the minimum size of every page.
+        self.details_scroll = QScrollArea()
+        self.details_scroll.setObjectName("ShadersDetailsScroll")
+        self.details_scroll.setWidgetResizable(True)
+        self.details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.details_scroll.setWidget(details_frame)
+        content.addWidget(self.details_scroll, 2)
 
         layout.addLayout(
             content,
@@ -442,6 +457,7 @@ class ShadersPage(QWidget):
             )
         )
 
+        self.list_filter.refresh()
         self.clear_details()
 
         if count:

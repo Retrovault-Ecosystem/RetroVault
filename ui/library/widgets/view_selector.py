@@ -28,6 +28,8 @@ class ViewSelector(QWidget):
 
 
         layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
 
         self.gallery = QPushButton(
@@ -120,6 +122,18 @@ class ViewSelector(QWidget):
         )
 
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._size_labels()
+
+    def _size_labels(self):
+        # Styles can change the final font on parenting, including at startup.
+        for button in (self.gallery, self.details, self.compact):
+            button.ensurePolished()
+            widest = max(button.fontMetrics().horizontalAdvance(marker + button.text()[1:])
+                         for marker in ('●', '○'))
+            button.setMinimumWidth(widest + 24)
+
     def _refresh_labels(self):
 
         self.gallery.setText(
@@ -146,6 +160,8 @@ class ViewSelector(QWidget):
             )
         )
 
+
+        self._size_labels()
 
     def _select_gallery(self):
 

@@ -19,6 +19,26 @@ def register(registry, *games):
     return result
 
 
+@pytest.mark.parametrize('existing', [True, False])
+def test_older_discovery_cannot_replace_a_newer_physical_save_identity(tmp_path, existing):
+    from services import file_guard as guard
+    first, other = tmp_path/'a.nes', tmp_path/'b.nes'
+    first.write_bytes(b'one')
+    other.write_bytes(b'two')
+    registry = IdentityRegistry(tmp_path/'identity.json')
+    if existing:
+        register(registry, game(first))
+    _, stale = registry.stage([game(other)])
+    newer = IdentityRegistry(registry.path)
+    selected, = register(newer, game(other))
+    assert selected.local_file_id not in stale['files']
+    before = registry.path.read_bytes()
+    with pytest.raises(guard.Changed):
+        registry.commit(stale)
+    assert registry.path.read_bytes() == before
+    assert register(registry, game(other))[0].local_file_id == selected.local_file_id
+
+
 def test_rename_restart_and_hash_cache(tmp_path, monkeypatch):
     path = tmp_path / "original.nes"
     path.write_bytes(b"original")
@@ -150,7 +170,7 @@ def test_registry_failed_replace_leaves_original(tmp_path, monkeypatch):
     _, staged = registry.stage([game(a)])
     def fail(*args):
         raise OSError("disk")
-    monkeypatch.setattr(identity.os, "replace", fail)
+    monkeypatch.setattr(identity.guard, "rename", fail)
     with pytest.raises(OSError):
         registry.commit(staged)
     assert registry.path.read_bytes() == original

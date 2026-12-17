@@ -1,3 +1,4 @@
+from ui.widgets.browser_filter import BrowserFilter
 from services.library.presentation_studio import LibraryPresentationStudioService
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
+    QScrollArea,
+    QSizePolicy,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -103,9 +106,9 @@ class OverlaysPage(QWidget):
         )
 
         self.subtitle_label = QLabel(
-            "Browse locally installed "
-            "RetroArch overlays."
+            "Browse decorative borders already on this computer. Organize Assets previews local files before moving them."
         )
+        self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setObjectName(
             "OverlaysSubtitle"
         )
@@ -121,9 +124,9 @@ class OverlaysPage(QWidget):
         self.path_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.path_label.setWordWrap(
-            True
-        )
+        self.path_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.path_label.setWordWrap(True)
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.count_label = QLabel()
         self.count_label.setObjectName(
@@ -131,6 +134,9 @@ class OverlaysPage(QWidget):
         )
 
         self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status_label.setObjectName(
             "OverlaysStatus"
         )
@@ -138,6 +144,8 @@ class OverlaysPage(QWidget):
         self.organize_button = QPushButton(
             "Organize Assets…"
         )
+        self.organize_button.setToolTip(
+            "Review the files in a local folder before moving them into RetroArch. No download.")
         self.organize_button.setObjectName(
             "OverlaysPrimaryAction"
         )
@@ -278,9 +286,16 @@ class OverlaysPage(QWidget):
         layout.addLayout(
             path_row
         )
-        layout.addWidget(
-            self.count_label
-        )
+        self.list_filter = BrowserFilter(self.overlay_list, "Search installed overlays")
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(14)
+        filter_row.addWidget(self.list_filter, 1)
+        filter_row.addWidget(self.count_label)
+        self.media_button = QPushButton("Browse Media Paks")
+        self.media_button.setToolTip("See selected creators and read what each collection includes.")
+        self.media_button.hide()
+        filter_row.addWidget(self.media_button)
+        layout.addLayout(filter_row)
 
         content = QHBoxLayout()
         content.setSpacing(20)
@@ -377,9 +392,8 @@ class OverlaysPage(QWidget):
             "OverlaysAssignmentTitle"
         )
 
-        details.addWidget(
-            assignment_label
-        )
+        assignment_label.setWordWrap(True)
+        details.addWidget(assignment_label)
         details.addWidget(
             self.default_button
         )
@@ -392,10 +406,13 @@ class OverlaysPage(QWidget):
 
         details.addStretch(1)
 
-        content.addWidget(
-            details_frame,
-            2,
-        )
+        # Long asset details must not set the minimum size of every page.
+        self.details_scroll = QScrollArea()
+        self.details_scroll.setObjectName("OverlaysDetailsScroll")
+        self.details_scroll.setWidgetResizable(True)
+        self.details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.details_scroll.setWidget(details_frame)
+        content.addWidget(self.details_scroll, 2)
 
         layout.addLayout(
             content,
@@ -821,6 +838,7 @@ class OverlaysPage(QWidget):
             )
         )
 
+        self.list_filter.refresh()
         self.clear_details()
 
         if count:

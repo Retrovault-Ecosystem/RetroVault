@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ui.widgets.browser_filter import BrowserFilter
+
 from html import escape
 from urllib.parse import urlsplit
 
@@ -60,8 +62,9 @@ class RetroArchPage(QWidget):
         )
 
         subtitle = QLabel(
-            "Frontend and core knowledge from RVDB"
+            "Explore players for each system. This catalog lists known cores, including ones you haven’t installed."
         )
+        subtitle.setWordWrap(True)
         subtitle.setObjectName(
             "RetroArchSubtitle"
         )
@@ -141,6 +144,8 @@ class RetroArchPage(QWidget):
         browser_layout.addWidget(
             self.core_count_label
         )
+        self.list_filter = BrowserFilter(self.core_list, "Search known cores")
+        browser_layout.addWidget(self.list_filter)
         browser_layout.addWidget(
             self.core_list,
             1,
@@ -479,7 +484,8 @@ class RetroArchPage(QWidget):
                 item
             )
 
-        if self._cores:
+        self.list_filter.refresh()
+        if self._cores and not self.core_list.isRowHidden(0):
             self.core_list.setCurrentRow(0)
         else:
             self._clear_details()

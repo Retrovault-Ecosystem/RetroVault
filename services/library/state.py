@@ -1,6 +1,7 @@
 from config.paths import config_file
 import json
-import os
+from services import file_guard as guard
+from services.library.identity_migration import write_store
 from pathlib import Path
 
 
@@ -22,19 +23,16 @@ class LibraryState:
             or _default_state_file()
         ).expanduser()
 
-    def _read(self):
-        if not self.state_file.is_file():
+    def _read(self, source=None):
+        source = source or guard.Snapshot(self.state_file)
+        if source.data is None:
             return {
                 "favorites": [],
                 "recent": [],
             }
 
         try:
-            data = json.loads(
-                self.state_file.read_text(
-                    encoding="utf-8"
-                )
-            )
+            data = json.loads(source.data.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError(
                 "Invalid RetroVault Library "
@@ -111,49 +109,8 @@ class LibraryState:
             ),
         }
 
-    def _write(self, data):
-        data = dict(data, version=2)
-        self.state_file.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        temporary = (
-            self.state_file.parent
-            / (
-                self.state_file.name
-                + ".tmp"
-            )
-        )
-
-        payload = json.dumps(
-            data,
-            indent=2,
-            sort_keys=True,
-        ) + "\n"
-
-        try:
-            with temporary.open(
-                "w",
-                encoding="utf-8",
-            ) as handle:
-                handle.write(
-                    payload
-                )
-
-                handle.flush()
-
-                os.fsync(
-                    handle.fileno()
-                )
-
-            os.replace(
-                temporary,
-                self.state_file,
-            )
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+    def _write(self, data, source, migrate=False):
+        write_store(source, dict(data, version=2), migrate=migrate)
 
     def recent(
         self,
@@ -171,7 +128,8 @@ class LibraryState:
             game
         )
 
-        data = self._read()
+        source = guard.Snapshot(self.state_file)
+        data = self._read(source)
 
         recent = [
             item
@@ -186,9 +144,7 @@ class LibraryState:
 
         data["recent"] = recent[:20]
 
-        self._write(
-            data
-        )
+        self._write(data, source)
 
         return identity
 
@@ -217,7 +173,8 @@ class LibraryState:
             game
         )
 
-        data = self._read()
+        source = guard.Snapshot(self.state_file)
+        data = self._read(source)
 
         favorites = set(
             data["favorites"]
@@ -234,9 +191,7 @@ class LibraryState:
             favorites
         )
 
-        self._write(
-            data
-        )
+        self._write(data, source)
 
     def apply(
         self,
@@ -266,11 +221,11 @@ class LibraryState:
         self._read()
 
     def migrate_identities(self, mapping):
-        from services.library.identity_migration import backup_original, mapped_list
-        data = self._read()
+        from services.library.identity_migration import mapped_list
+        source = guard.Snapshot(self.state_file)
+        data = self._read(source)
         migrated = {key: mapped_list(data[key], mapping) for key in ("favorites", "recent")}
-        if self.state_file.exists():
-            raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        if source.data is not None:
+            raw = json.loads(source.data)
             if migrated != data or raw.get("version") != 2:
-                backup_original(self.state_file)
-                self._write(migrated)
+                self._write(migrated, source, True)

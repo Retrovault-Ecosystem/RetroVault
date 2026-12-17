@@ -288,6 +288,84 @@ class SystemsPage(QWidget):
             self.id_label
         )
 
+        details_layout.addWidget(
+            self._section_label(
+                "Local Library"
+            )
+        )
+
+        library_grid = QGridLayout()
+        library_grid.setHorizontalSpacing(24)
+        library_grid.setVerticalSpacing(10)
+
+        for row, (
+            label_text,
+            value_label,
+        ) in enumerate(
+            (
+                (
+                    "Games",
+                    self.library_games_value,
+                ),
+                (
+                    "Favorites",
+                    self.library_favorites_value,
+                ),
+                (
+                    "Recently Played",
+                    self.library_recent_value,
+                ),
+                (
+                    "Collections",
+                    self.library_collections_value,
+                ),
+            )
+        ):
+            label = QLabel(label_text)
+            label.setObjectName(
+                "SystemsMetricLabel"
+            )
+
+            value_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+
+            library_grid.addWidget(
+                label,
+                row,
+                0,
+                Qt.AlignmentFlag.AlignTop,
+            )
+            library_grid.addWidget(
+                value_label,
+                row,
+                1,
+            )
+
+        library_grid.setColumnStretch(
+            1,
+            1,
+        )
+
+        details_layout.addLayout(
+            library_grid
+        )
+
+        details_layout.addWidget(
+            self.view_library_button
+        )
+        details_layout.addWidget(
+            self.view_favorites_button
+        )
+        details_layout.addWidget(
+            self.view_recent_button
+        )
+
+        details_layout.addWidget(
+            self.view_collections_button
+        )
+
+
         details_layout.addSpacing(8)
         details_layout.addWidget(
             self._section_label(
@@ -409,86 +487,10 @@ class SystemsPage(QWidget):
         )
 
         details_layout.addSpacing(12)
-        details_layout.addWidget(
-            self._section_label(
-                "Local Library"
-            )
-        )
-
-        library_grid = QGridLayout()
-        library_grid.setHorizontalSpacing(24)
-        library_grid.setVerticalSpacing(10)
-
-        for row, (
-            label_text,
-            value_label,
-        ) in enumerate(
-            (
-                (
-                    "Games",
-                    self.library_games_value,
-                ),
-                (
-                    "Favorites",
-                    self.library_favorites_value,
-                ),
-                (
-                    "Recently Played",
-                    self.library_recent_value,
-                ),
-                (
-                    "Collections",
-                    self.library_collections_value,
-                ),
-            )
-        ):
-            label = QLabel(label_text)
-            label.setObjectName(
-                "SystemsMetricLabel"
-            )
-
-            value_label.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-
-            library_grid.addWidget(
-                label,
-                row,
-                0,
-                Qt.AlignmentFlag.AlignTop,
-            )
-            library_grid.addWidget(
-                value_label,
-                row,
-                1,
-            )
-
-        library_grid.setColumnStretch(
-            1,
-            1,
-        )
-
-        details_layout.addLayout(
-            library_grid
-        )
-
-        details_layout.addWidget(
-            self.view_library_button
-        )
-        details_layout.addWidget(
-            self.view_favorites_button
-        )
-        details_layout.addWidget(
-            self.view_recent_button
-        )
-
-        details_layout.addWidget(
-            self.view_collections_button
-        )
-
         details_layout.addStretch()
 
         scroll = QScrollArea()
+        self.system_details_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(
             QFrame.Shape.NoFrame
@@ -780,6 +782,7 @@ class SystemsPage(QWidget):
 
         platform = view.platform
 
+        self.system_details_scroll.verticalScrollBar().setValue(0)
         self.name_label.setText(
             platform.name
         )

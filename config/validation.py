@@ -72,4 +72,13 @@ def validate_config(data):
             string(value, 'emulation.snes9x_executable')
             if '/' in value:
                 string(value, 'emulation.snes9x_executable', path=True)
+        if 'libretro_direct_platforms' in section:
+            from services.emulators.models import DIRECT_PLATFORMS
+
+            supported = {platform for platform, _ in DIRECT_PLATFORMS}
+            platforms = section['libretro_direct_platforms']
+            if (type(platforms) is not list or len(platforms) > len(supported)
+                    or any(type(platform) is not str or platform not in supported for platform in platforms)
+                    or len(set(platforms)) != len(platforms)):
+                raise ValueError('emulation.libretro_direct_platforms must list distinct NES, SNES or Sega Genesis platform IDs.')
     return data
