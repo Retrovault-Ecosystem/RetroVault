@@ -1,11 +1,55 @@
+from collections import defaultdict
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
+import re
+import unicodedata
 
 from services.library.game_variants import (
     CATEGORY_TITLES,
     GameFamilyResolver,
     VariantClassifier,
 )
+
+
+# Presentation only. None of these are identity evidence for the scanner,
+# a save, a core, or an RVDB record. Keep unknown subtitles and compilations.
+_EDITION_SUFFIX = re.compile(
+    r"\s*\((?:mapper \d+|[a-z]{1,3}-\d{2,5}|[a-z]\d{4}|"
+    r"color dreams|sachen|tengen|hes|namco|jvc|taito|ubi soft|kasing|"
+    r"yoko|supergame|mega soft|nintendo|capcom|konami|sega|"
+    r"v\d+(?:\.\d+)+[a-z]?|pal|ntsc(?:-[ju])?|unl|copy)\)$",
+    re.IGNORECASE,
+)
+_PAREN = re.compile(r"\s*\(([^()]*)\)$")
+_TERRITORIES = {'ue': 'USA / Europe', 'eu': 'Europe', 'ju': 'Japan / USA',
+                'uj': 'USA / Japan', 'je': 'Japan / Europe', 'jue': 'World',
+                'jpu': 'Japan / USA', 'a': 'Australia'}
+
+
+def edition_title(title):
+    """Remove trailing release metadata only when every part is understood."""
+    while title:
+        match = _PAREN.search(title)
+        if not match or not match.start():
+            break
+        tags = [tag.strip().casefold() for tag in re.split('[,/+]', match[1])]
+        if not _EDITION_SUFFIX.search(title) and not all(
+            t in VariantClassifier.REGION_ALIASES or t in VariantClassifier.LANGUAGE_ALIASES
+            or t in _TERRITORIES for t in tags
+        ):
+            break
+        title = title[:match.start()].rstrip()
+    return title
+
+
+def title_key(title):
+    """Conservative alias key for one platform. Never erase &, +, numerals or subtitles."""
+    text = unicodedata.normalize("NFC", title).casefold().replace("’", "'")
+    text = " ".join(text.replace("_", " ").split())
+    text = re.sub(r"^(.+),\s*(the|an|a)$", r"\2 \1", text)
+    # Known joined spellings. Removing all spaces conflates distinct games.
+    return re.sub(r"^megaman\b", "mega man", text)
 
 
 class LibraryCanonicalizer:
@@ -60,9 +104,19 @@ class LibraryCanonicalizer:
         )
 
     def _classify(self, game):
-        return self.classifier.classify(
-            self._source_name(game)
-        )
+        variant = self.classifier.classify(self._source_name(game))
+        title = edition_title(variant.canonical_title)
+        if title != variant.canonical_title:
+            region = variant.region
+            for group in re.findall(r"\(([^()]*)\)", variant.canonical_title[len(title):]):
+                tokens = [t.strip().casefold() for t in re.split('[,/+]', group)]
+                regions = [_TERRITORIES.get(t) or VariantClassifier.REGION_ALIASES.get(t)
+                           for t in tokens]
+                if all(regions):
+                    region = ' / '.join(regions)
+                    break
+            variant = replace(variant, canonical_title=title, region=region)
+        return variant
 
     @staticmethod
     def _family_key(
@@ -116,7 +170,7 @@ class LibraryCanonicalizer:
         return (
             "title",
             platform,
-            canonical,
+            title_key(canonical),
         )
 
     @staticmethod
@@ -280,6 +334,7 @@ class LibraryCanonicalizer:
             "translation": 2,
             "translations & languages": 2,
             "regional": 3,
+            "region": 3,
             "regional editions": 3,
             "hack": 4,
             "hacks & mods": 4,
@@ -343,27 +398,32 @@ class LibraryCanonicalizer:
         self,
         games,
     ):
-        groups = {}
-
+        # A known ID wins. Allow an unindexed edition into a known family
+        # only if its exact platform + title points to just one ID.
+        rows = []
+        known = defaultdict(set)
+        seen = set()
         for game in games:
-            variant = self._classify(
-                game
-            )
+            variant = self._classify(game)
+            key = self._family_key(game, variant)
+            rom = getattr(game, 'rom', '')
+            if rom:
+                # Overlapping import roots can report the very same file twice.
+                file = (key[1], str(Path(rom)), getattr(game, 'local_file_id', ''))
+                if file in seen:
+                    continue
+                seen.add(file)
+            title = (key[1], title_key(variant.canonical_title))
+            if key[0] == "rvdb":
+                known[title].add(key)
+            rows.append((key, title, game, variant))
 
-            key = self._family_key(
-                game,
-                variant,
-            )
-
-            groups.setdefault(
-                key,
-                [],
-            ).append(
-                (
-                    game,
-                    variant,
-                )
-            )
+        groups = {}
+        for key, title, game, variant in rows:
+            matches = known.get(title)
+            if key[0] == "title" and matches and len(matches) == 1:
+                key = next(iter(matches))
+            groups.setdefault(key, []).append((game, variant))
 
         canonical_games = []
 
@@ -402,9 +462,13 @@ class LibraryCanonicalizer:
                 variants.append(
                     {
                         "local_file_id": getattr(game, "local_file_id", ""),
+                        "rvdb_game_id": getattr(game, "rvdb_game_id", ""),
                         "artwork": getattr(game, "artwork", ""),
                         "artwork_origin": getattr(game, "artwork_origin", ""),
                         "artwork_explicit": getattr(game, "artwork_explicit", ""),
+                        "artwork_items": getattr(game, "artwork_items", ()),
+                        "artwork_style": getattr(game, "artwork_style", ""),
+                        "artwork_choice": getattr(game, "artwork_choice", ""),
                         "name": str(
                             getattr(
                                 game,
@@ -489,26 +553,11 @@ class LibraryCanonicalizer:
                 or ""
             )
 
-            singleton_source_name = ""
-
-            if len(entries) == 1:
-                singleton_source_name = str(
-                    getattr(
-                        primary_game,
-                        "name",
-                        "",
-                    )
-                    or ""
-                )
-
-            primary_game.name = (
-                canonical_title
-            )
-
-            if singleton_source_name:
-                primary_game.name = (
-                    singleton_source_name
-                )
+            if len(entries) > 1:
+                # Rebuilding a view (e.g. after a cover refresh) must not
+                # overwrite the original edition name in the physical index.
+                primary_game = copy(primary_game)
+                primary_game.name = canonical_title
 
             primary_game.variants = (
                 variants

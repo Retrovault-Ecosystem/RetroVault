@@ -51,3 +51,6 @@ class Game:
     # In-memory cover provenance; never a presentation preference or durable identity.
     artwork_origin: str = ""
     artwork_explicit: str = ""
+    artwork_items: tuple = ()
+    artwork_style: str = ""
+    artwork_choice: str = ""

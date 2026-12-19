@@ -42,9 +42,9 @@ class PlaylistsPage(QWidget):
         )
 
         self.subtitle_label = QLabel(
-            "Organize your library into manual "
-            "collections."
+            "Make a collection, then add games from Game info in your Library."
         )
+        self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setObjectName(
             "PlaylistsSubtitle"
         )
@@ -79,8 +79,10 @@ class PlaylistsPage(QWidget):
         )
 
         self.remove_game_button = QPushButton(
-            "Remove Selected Game"
+            "Remove from this list"
         )
+        self.remove_game_button.setToolTip("Remove the game from this list. Your game file and saves stay in place.")
+        self.delete_button.setToolTip("Delete this list. Your games and saves stay in place.")
         self.remove_game_button.setObjectName(
             "PlaylistsDangerAction"
         )
@@ -210,7 +212,9 @@ class PlaylistsPage(QWidget):
         games_layout.addWidget(
             self.collection_title
         )
-        self.list_filter = BrowserFilter(self.game_list, "Search this collection")
+        self.list_filter = BrowserFilter(
+            self.game_list, "Search this collection",
+            "Choose New Collection to make a list. Add games from Game info in the Library.")
         games_layout.addWidget(self.list_filter)
         games_layout.addWidget(self.game_list)
         games_layout.addWidget(
@@ -568,11 +572,18 @@ class PlaylistsPage(QWidget):
 
         self.refresh_collections()
 
-    def showEvent(
-        self,
-        event,
-    ):
-        self.refresh_collections()
+    def showEvent(self, event):
+        # Returning from Games may bring new entries. Keep the collection
+        # (including a choice made in Systems) and only reselect the same file.
+        name = self.selected_collection()
+        game = self.details.current_game
+        file_id = getattr(game, 'local_file_id', '')
+        self.refresh_collections(select_name=name)
+        if game is not None and name and self.selected_collection() == name:
+            matches = [i for i, item in enumerate(self._displayed_games)
+                       if item is game or (file_id and getattr(item, 'local_file_id', '') == file_id)]
+            if len(matches) == 1 and not self.game_list.isRowHidden(matches[0]):
+                self.game_list.setCurrentRow(matches[0])
         super().showEvent(event)
 
     def _update_game_action(

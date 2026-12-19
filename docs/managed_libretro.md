@@ -78,6 +78,12 @@ The default XDG configuration and data directories are `~/.config` and
 
 ## Playing
 
+Open **Media → Bezels** for NES or SNES, or **Game info → Full screen and
+bezels…** for one game file. **Start in full screen** saves that preference
+immediately. **Preview full screen** shows a sample without launching a core.
+Choose **Use this frame** separately to save the artwork. See the
+[display guide](gui.md#full-screen-play-and-bezels) for supported overlays and reset options.
+
 The player follows the desktop's default audio output. If a Bluetooth speaker
 disconnects and no usable output remains, the game continues silently. Input,
 save states and normal cartridge saves still work. The player checks once a
@@ -100,6 +106,7 @@ Keep the game window focused for input. Switching focus releases keys.
 | Select the previous slot | F6 |
 | Select the next slot | F7 |
 | Load the selected state | F8 |
+| Hide or show the selected bezel for this session | F10 |
 | Toggle full screen | F11 |
 | Show exit choices | Escape or close the game window |
 
@@ -113,7 +120,8 @@ Local play supports one player and one game at a time. SDL2 is optional for
 gamepads. Managed desktop play has no elapsed-time limit. Use **Exit game**
 to finish and save cartridge progress. Save regularly in case of interruption.
 Startup, frame, communication, save and shutdown deadlines still apply.
-RetroArch shaders, overlays and controller profiles do not apply to direct play.
+RetroArch shaders, overlay controls and controller profiles stay in RetroArch.
+The managed player can display a verified still picture around the game.
 
 ## Saves
 

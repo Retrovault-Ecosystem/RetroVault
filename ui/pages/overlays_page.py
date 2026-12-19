@@ -1,4 +1,5 @@
 from ui.widgets.browser_filter import BrowserFilter
+from ui.pages.media_hub import SelectionPanel, file_info
 from services.library.presentation_studio import LibraryPresentationStudioService
 from pathlib import Path
 
@@ -34,6 +35,7 @@ class OverlaysPage(QWidget):
     """Browse and organize RetroArch visual assets."""
 
     assets_organized = pyqtSignal()
+    frame_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -106,7 +108,7 @@ class OverlaysPage(QWidget):
         )
 
         self.subtitle_label = QLabel(
-            "Browse decorative borders already on this computer. Organize Assets previews local files before moving them."
+            "Overlays put artwork around a RetroArch game. Choose a border below to preview it."
         )
         self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setObjectName(
@@ -252,9 +254,22 @@ class OverlaysPage(QWidget):
         )
         layout.setSpacing(14)
 
-        layout.addWidget(
-            self.title_label
-        )
+        header = QHBoxLayout()
+        header.addWidget(self.title_label)
+        self.media_title = QLabel('Screen overlays')
+        self.media_title.setObjectName('PakTitle')
+        self.media_title.hide()
+        header.addWidget(self.media_title, 1)
+        self.included = QPushButton('Included overlays…')
+        self.included.setObjectName('PakButton')
+        self.included.setToolTip('See the borders included with RetroVault. No download.')
+        self.get_overlay = QPushButton('EmuMovies…')
+        self.get_overlay.setObjectName('PakButton')
+        self.get_overlay.setToolTip('Choose still overlay pictures to add from EmuMovies.')
+        for button in (self.included, self.get_overlay):
+            button.hide()
+            header.addWidget(button)
+        layout.addLayout(header)
         layout.addWidget(
             self.subtitle_label
         )
@@ -263,7 +278,7 @@ class OverlaysPage(QWidget):
         path_row.setSpacing(10)
 
         directory_label = QLabel(
-            "Overlay directory:"
+            "Overlay folder"
         )
         directory_label.setObjectName(
             "OverlaysDirectoryLabel"
@@ -286,12 +301,15 @@ class OverlaysPage(QWidget):
         layout.addLayout(
             path_row
         )
-        self.list_filter = BrowserFilter(self.overlay_list, "Search installed overlays")
+        self.list_filter = BrowserFilter(
+            self.overlay_list, "Find an overlay",
+            "No borders here yet. Try Included overlays or choose your overlay folder in Settings.")
         filter_row = QHBoxLayout()
         filter_row.setSpacing(14)
         filter_row.addWidget(self.list_filter, 1)
         filter_row.addWidget(self.count_label)
-        self.media_button = QPushButton("Browse Media Paks")
+        self.media_button = QPushButton("Browse Creators")
+        self.media_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.media_button.setToolTip("See selected creators and read what each collection includes.")
         self.media_button.hide()
         filter_row.addWidget(self.media_button)
@@ -330,46 +348,23 @@ class OverlaysPage(QWidget):
         details.addWidget(
             self.name_value
         )
+        self.studio_button = QPushButton('Open in Media Studio…')
+        self.studio_button.setToolTip('Start with the selected overlay, then choose a game or system.')
+        self.studio_button.setObjectName('PakAction')
+        self.studio_button.hide()
+        details.addWidget(self.studio_button)
         details.addWidget(
             self.preview,
             1,
         )
-        configuration_label = QLabel(
-            "Configuration"
-        )
-        configuration_label.setObjectName(
-            "OverlaysFieldLabel"
-        )
-        details.addWidget(
-            configuration_label
-        )
-        details.addWidget(
-            self.config_value
-        )
-        images_label = QLabel(
-            "Referenced images"
-        )
-        images_label.setObjectName(
-            "OverlaysFieldLabel"
-        )
-        details.addWidget(
-            images_label
-        )
-        details.addWidget(
-            self.images_value
-        )
-        missing_label = QLabel(
-            "Missing images"
-        )
-        missing_label.setObjectName(
-            "OverlaysFieldLabel"
-        )
-        details.addWidget(
-            missing_label
-        )
-        details.addWidget(
-            self.missing_value
-        )
+        self.try_bezel = QPushButton("Try in Bezels")
+        self.try_bezel.setObjectName("OverlaysSecondaryAction")
+        self.try_bezel.setToolTip(
+            "Preview one local PNG as a Managed Libretro frame for NES or SNES. "
+            "No controls or filters are imported. Choose Use this frame to keep it.")
+        self.try_bezel.clicked.connect(self._preview_frame)
+        self.try_bezel.hide()
+        details.addWidget(self.try_bezel)
         readiness_label = QLabel(
             "Status"
         )
@@ -386,7 +381,7 @@ class OverlaysPage(QWidget):
         details.addSpacing(8)
 
         assignment_label = QLabel(
-            "Saved Presentation Preferences — qualified platform packages control launch visuals"
+            "Choose where RetroArch will use this overlay. Built-in sets take priority."
         )
         assignment_label.setObjectName(
             "OverlaysAssignmentTitle"
@@ -404,6 +399,11 @@ class OverlaysPage(QWidget):
             self.game_button
         )
 
+        self.file_details = file_info(details, 'Overlays', (
+            ('Configuration file', self.config_value),
+            ('Images', self.images_value),
+            ('Missing images', self.missing_value),
+        ))
         details.addStretch(1)
 
         # Long asset details must not set the minimum size of every page.
@@ -412,7 +412,8 @@ class OverlaysPage(QWidget):
         self.details_scroll.setWidgetResizable(True)
         self.details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.details_scroll.setWidget(details_frame)
-        content.addWidget(self.details_scroll, 2)
+        self.selection = SelectionPanel(self.details_scroll, 'overlay')
+        content.addWidget(self.selection, 2)
 
         layout.addLayout(
             content,
@@ -839,6 +840,8 @@ class OverlaysPage(QWidget):
         )
 
         self.list_filter.refresh()
+        self.overlay_list.setVisible(bool(count))
+        self.list_filter.setVisible(bool(count) or bool(self.list_filter.edit.text()))
         self.clear_details()
 
         if count:
@@ -861,6 +864,8 @@ class OverlaysPage(QWidget):
             )
 
     def clear_details(self):
+        self.selection.explain(bool(self.overlays))
+        self.try_bezel.hide()
         self.name_value.setText(
             "Select an overlay"
         )
@@ -898,7 +903,10 @@ class OverlaysPage(QWidget):
             return
 
         overlay = self.overlays[row]
+        self.selection.show_details()
 
+        self.try_bezel.setVisible(bool(overlay.ready and overlay.image_count == 1
+                                       and self.receivers(self.frame_requested)))
         assignable = (
             overlay.ready
             and self.presentation_store
@@ -971,6 +979,11 @@ class OverlaysPage(QWidget):
                 )
             )
             break
+
+    def _preview_frame(self):
+        selected = self._selected_assignable_overlay()
+        if selected and selected.image_count == 1:
+            self.frame_requested.emit(str(selected.config_path))
 
     def _selected_assignable_overlay(
         self,

@@ -207,3 +207,32 @@ def test_game_model_defaults_are_backward_compatible():
     assert game.variant_revision == ""
     assert game.is_primary_variant is True
     assert game.variants == []
+
+
+def test_versions_recognize_real_dump_labels_without_coalescing_distinct_games():
+    names = ['Mega Man (USA)', 'Megaman', 'MEGA MAN (JE) (Rev 1)', 'Mega Man 2',
+             'Mega Man 2 (USA, Europe) (En,Fr)', 'Castle Quest', 'Castlequest',
+             'Final Fantasy I & II', 'Final Fantasy III', 'Game (Color Dreams)', 'Game (Tengen)',
+             'The Adventure', 'Adventure, The (UE)', 'Game (The Other Story)', '星', '光']
+    physical = [_game(n, '/roms/' + n + ('.7z' if n == 'Megaman' else '.nes')) for n in names]
+    before = [(g.name, g.rom) for g in physical]
+    cards = LibraryCanonicalizer().canonicalize(physical + physical[:1])
+    assert len(cards) == len(names) - 5
+    assert sorted(len(c.variants) for c in cards if len(c.variants) > 1) == [2, 2, 2, 3]
+    mega = next(c for c in cards if c.name == 'Mega Man')
+    assert mega.rom.endswith('Mega Man (USA).nes')
+    assert {row['name'] for row in mega.variants} == set(names[:3])
+    assert [(g.name, g.rom) for g in physical] == before
+    again = LibraryCanonicalizer().canonicalize(physical)
+    assert [c.variants for c in again] == [c.variants for c in cards]
+
+
+def test_unindexed_versions_only_join_an_unambiguous_same_system_id():
+    a = _game('Orbit', '/a/Orbit.nes', rvdb_game_id='first')
+    b = _game('Orbit', '/b/Orbit.nes', rvdb_game_id='second')
+    extra = _game('Orbit (JU)', '/c/Orbit (JU).7z')
+    assert len(LibraryCanonicalizer().canonicalize([a, b, extra])) == 3
+    merged, = LibraryCanonicalizer().canonicalize([extra, a])
+    assert {v['rvdb_game_id'] for v in merged.variants} == {'first', ''}
+    from services.library.query import find_games, search_entry
+    assert find_games([search_entry(merged)], 'Japan') == [merged]

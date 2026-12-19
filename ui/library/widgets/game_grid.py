@@ -107,6 +107,8 @@ class GameGrid(QWidget):
             self.layout.setHorizontalSpacing(gap)
             bar = self.scroll.verticalScrollBar()
             anchor = bar.value() // self._row_height * self.columns
+            rows = 1 + self.scroll.viewport().height() // self._row_height
+            was_in_view = anchor <= self._selection < anchor + rows * self.columns
             changed = columns != self.columns
             self.columns = columns
             self.container.setMinimumSize(
@@ -114,6 +116,8 @@ class GameGrid(QWidget):
                 ceil(len(self.games)/columns)*self._row_height + margins.top() + margins.bottom())
             if changed:
                 bar.setValue(anchor // columns * self._row_height)
+                if was_in_view:
+                    self.reveal()
         finally:
             self._sizing = False
         self._render()
@@ -174,7 +178,7 @@ class GameGrid(QWidget):
             return
         bar = self.scroll.verticalScrollBar()
         row = self._selection // self.columns * self._row_height
-        if row < bar.value():
+        if row < bar.value() or self._row_height >= self.scroll.viewport().height():
             bar.setValue(row)
         elif row + self._row_height + 5 > bar.value() + self.scroll.viewport().height():
             bar.setValue(row + self._row_height + 5 - self.scroll.viewport().height())

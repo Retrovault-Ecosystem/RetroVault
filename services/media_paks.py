@@ -1,4 +1,4 @@
-"""Selections and fixed source identities for opt-in Media Paks.
+"""Selections and fixed source identities for opt-in Media Packs.
 
 A folder link grants read access to individual matching files only. A selected
 bezel is copied by content, never read from its download location on launch.
@@ -13,9 +13,15 @@ import stat
 from config.paths import APP_ROOT, data_home
 from services import file_guard
 from services.library.identity import game_identity
+from services.retroarch.system_index import FAMILIES
 
 NES, SNES, GENESIS = 'platform.nintendo.nes', 'platform.nintendo.snes', 'platform.sega.genesis'
 CONSOLES = {NES: 'NES', SNES: 'SNES', GENESIS: 'Sega Genesis'}
+# Local movies work for every linked platform. Only the original three have
+# dedicated external links. Listing a core in the browser never adds a platform.
+MOVIE_SYSTEMS = {**CONSOLES, **{key: name for group in FAMILIES.values()
+                              for name, _, key, *_ in group
+                              if key.startswith('platform.') and key not in CONSOLES}}
 # The existing production artwork stays intact. These apertures belong only
 # to the optional, desktop-side copy of the frame.
 CLASSIC = {
@@ -34,6 +40,7 @@ SOURCES = {
     GENESIS: 'https://emumovies.com/files/file/1548-sega-genesis-video-snaps-pack-sq/',
 }
 THEMES = ('midnight', 'lagoon', 'violet', 'ember')
+THEME_FRAMES = {'theme.' + name: name for name in THEMES}
 MAX_FRAME_BYTES = 24 * 1024 * 1024
 MAX_CLIP_BYTES = 128 * 1024 * 1024
 
@@ -70,12 +77,28 @@ PICTURES = {
                        '1386f7574215398d3d435be53b760f67aff4907e48ea383d78c99e8169961e10'),
         'night': Picture('night/NES.png', 2855383,
                          '96ee256065bf335009889052d4ff1da28c6c7e385e5d7f5fa9b4a4878b08db07'),
+        'alt_day': Picture('logo/NES_Alt.png', 198017,
+                           '64e834c10f3bfa8da50cd956ed12341f1cd77ef45415c3ef047d1dd722d324e1'),
+        'alt_night': Picture('night/NES_Alt.png', 1690132,
+                             'cf6d3457da0e12a515f56c83af632c02f3d484e1e86d02e2e0490497f261fe4a'),
+        'jp_day': Picture('logo/Famicom.png', 616328,
+                          '87ed2a81e46a976d4801072bff136b5f5b5ffac435232cc6e48fc641b89e178a'),
+        'jp_night': Picture('night/Famicom.png', 3424546,
+                            '4e8b94337e6153497aa4c6871486d60bbf36403e1bee1d5b6fec23c6fc2285e1'),
     },
     SNES: {
         'day': Picture('logo/SNES.png', 246270,
                        '31ae619bdf5e7b5357a92f1c400e2c896558849463de686a504b3007739aa2a7'),
         'night': Picture('night/SNES.png', 3422093,
                          '3a93230f2fa6dce11c71f68adfc07f015d913053b43f84ba04355d9134f3655c'),
+        'alt_day': Picture('logo/Super_Famicom_Alt.png', 278449,
+                           '60cea665f72602eb126d7c342b87b27e408e2fd238b2348a93f0d7b9cded648d'),
+        'alt_night': Picture('night/Super_Famicom_Alt.png', 3072074,
+                             '796a4d3c56d2625a2178d6eab97097a850b4573e0caeac1ee51a47b54de56201'),
+        'jp_day': Picture('logo/Super_Famicom.png', 240025,
+                          '2ba1c361bd51759a47753fff0d3d6fb91724848f1ff58287b3a1179459ad0ca5'),
+        'jp_night': Picture('night/Super_Famicom.png', 3030766,
+                            'c1183249d5632c6650218469d20d9eb91623da6922c2478b8ed9dd2c41451c18'),
     },
 }
 
@@ -87,6 +110,9 @@ def media_config(config):
 
 def theme_id(config):
     value = media_config(config).get('theme')
+    if isinstance(value, str) and value.startswith('cat.'):
+        from services.media_catalog import extra_themes
+        return value if value in extra_themes() else THEMES[0]
     return value if value in THEMES else THEMES[0]
 
 
@@ -100,14 +126,66 @@ def frame_id(config, console):
     return _setting(config, 'frames', console) if console in CLASSIC else ''
 
 
+def start_fullscreen(config, console):
+    """Only an explicit per-console choice can take over the screen."""
+    modes = media_config(config).get('fullscreen')
+    return console in CLASSIC and isinstance(modes, dict) and modes.get(console) is True
+
+
+def _valid_edition(edition):
+    return isinstance(edition, str) and bool(edition.strip()) and len(edition) <= 256 and '\0' not in edition
+
+
+def display_editions(game):
+    """A missing file ID must never silently broaden an edit to the whole console."""
+    if getattr(game, 'rvdb_platform_id', '') not in CLASSIC:
+        return {}
+    variants = getattr(game, 'variants', None) or [
+        {'rom': getattr(game, 'rom', ''), 'local_file_id': getattr(game, 'local_file_id', '')}]
+    editions = {}
+    for row in variants:
+        if isinstance(row, dict) and _valid_edition(key := row.get('local_file_id')):
+            editions.setdefault(key, str(row.get('rom') or ''))
+    return editions
+
+
+def _display_key(console, edition):
+    """An edition is the Library file (including an archive), never a display title."""
+    if console not in CLASSIC or not _valid_edition(edition):
+        raise ValueError('Choose a local NES or SNES game in the Library.')
+    return sha256((console + '\0' + edition).encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+@dataclass(frozen=True)
+class GameDisplay:
+    # None inherits the console. An empty frame and False are explicit opt-outs.
+    frame: str | None = None
+    fullscreen: bool | None = None
+
+    @property
+    def customized(self):
+        return self.frame is not None or self.fullscreen is not None
+
+
+def game_display(config, console, edition):
+    key = _display_key(console, edition)
+    saved = media_config(config).get('game_display', {})
+    row = saved.get(key, {}) if isinstance(saved, dict) else {}
+    if not isinstance(row, dict):
+        return GameDisplay()
+    frame, fullscreen = row.get('frame'), row.get('fullscreen')
+    return GameDisplay(frame if isinstance(frame, str) else None,
+                       fullscreen if type(fullscreen) is bool else None)
+
+
 def movie_folder(config, console):
-    return _setting(config, 'movies', console) if console in CONSOLES else ''
+    return _setting(config, 'movies', console) if console in MOVIE_SYSTEMS else ''
 
 
 def _movie_key(game):
     """A selection follows the Library's own file identity, never just the title."""
     platform = getattr(game, 'rvdb_platform_id', '')
-    if platform not in CONSOLES or not (getattr(game, 'local_file_id', '') or getattr(game, 'rom', '')):
+    if platform not in MOVIE_SYSTEMS or not (getattr(game, 'local_file_id', '') or getattr(game, 'rom', '')):
         return ''
     identity = platform + '\0' + game_identity(game)
     return sha256(identity.encode('utf-8', 'surrogateescape')).hexdigest()
@@ -215,26 +293,59 @@ class MediaPreferences:
     def _save(self, key, value):
         current = self.config().get('media_paks', {})
         if not isinstance(current, dict) or (isinstance(value, dict) and not isinstance(current.get(key, {}), dict)):
-            raise ValueError('Existing Media Paks settings need repair. Nothing was replaced.')
+            raise ValueError('Existing Media Packs settings need repair. Nothing was replaced.')
         self.writer.update({'media_paks': {key: value}})
 
+    def show_studio_before_play(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError('Choose whether to show Media Studio.')
+        self._save('show_before_play', enabled)
+
     def choose_theme(self, key):
-        if key not in THEMES:
+        if key not in THEMES and theme_id({'media_paks': {'theme': key}}) != key:
             raise ValueError('Choose a RetroVault theme.')
         self._save('theme', key)
 
-    def choose_frame(self, console, choice):
+    def choose_sound(self, sound, volume):
+        from services.media_catalog import SOUNDS, installed, CUES
+        if (type(volume) is not int or not 0 <= volume <= 100 or not isinstance(sound, str)
+                or (sound and (sound not in SOUNDS or not installed(CUES.values())))):
+            raise ValueError('Choose an installed sound or switch menu audio off.')
+        self._save('menu_sound', {'key': sound, 'volume': volume})
+
+    def _save_display(self, console, edition, **changes):
+        key = _display_key(console, edition)
+        rows = media_config(self.config()).get('game_display', {})
+        if not isinstance(rows, dict) or not isinstance(rows.get(key, {}), dict):
+            raise ValueError('The saved display choice needs repair. Nothing was replaced.')
+        self._save('game_display', {key: changes})
+
+    def use_console_defaults(self, console, edition):
+        self._save_display(console, edition, frame=None, fullscreen=None)
+
+    def choose_frame(self, console, choice, *, edition=None):
         if console not in CLASSIC:
             raise ValueError('Choose NES or SNES.')
         if isinstance(choice, bytes):
             choice = _retain_frame(choice)
-        elif choice not in ('', 'classic'):
+        elif choice not in ('', 'classic', *THEME_FRAMES):
             raise ValueError('Choose a frame first.')
-        self._save('frames', {console: choice})
+        if edition is None:
+            self._save('frames', {console: choice})
+        else:
+            self._save_display(console, edition, frame=choice)
         return choice
 
+    def choose_fullscreen(self, console, enabled, *, edition=None):
+        if console not in CLASSIC or type(enabled) is not bool:
+            raise ValueError('Choose a display mode for NES or SNES.')
+        if edition is None:
+            self._save('fullscreen', {console: enabled})
+        else:
+            self._save_display(console, edition, fullscreen=enabled)
+
     def choose_folder(self, console, directory):
-        if console not in CONSOLES:
+        if console not in MOVIE_SYSTEMS:
             raise ValueError('Choose a console.')
         if directory:
             directory = str(Path(directory))

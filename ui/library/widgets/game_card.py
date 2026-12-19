@@ -1,11 +1,10 @@
-from PyQt6.QtWidgets import (
-    QWidget,
-    QLabel,
-    QVBoxLayout,
-)
-
+from .artwork_viewer import CoverPreview
+from .box_art import box_thumbnail, picture
 from zlib import crc32
 
+from PyQt6.QtWidgets import (
+    QLabel, QVBoxLayout, QWidget,
+)
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QFont, QPainterPath
 from PyQt6.QtCore import (
     Qt,
@@ -57,13 +56,65 @@ _COVERS = (
 class CoverLabel(QLabel):
     """Small original pixel landscape when a game has no usable artwork."""
     seed = 0
+    caption = ''
+
+    def show_cover(self, game):
+        self.clear()
+        self.setToolTip("")
+        self.setAccessibleName("Cover for " + str(game.name))
+        path = getattr(game, 'artwork', '')
+        if path:
+            if getattr(game, 'artwork_style', '') == '3d':
+                preview = box_thumbnail(game, self.size())
+            else:
+                preview = QPixmap.fromImage(picture(path, self.size()))
+            if not preview.isNull():
+                self.setPixmap(preview)
+                return
+        self.set_missing(game)
 
     def set_missing(self, game):
         title = str(getattr(game, 'name', ''))
-        self.seed = crc32(title.encode('utf-8', errors='replace'))
+        self.caption = ' '.join(title.split()).upper()[:160]
+        system = str(getattr(game, 'platform', ''))
+        self.seed = crc32((system + '\0' + title).encode('utf-8', errors='replace'))
         self.setText('🎮')
         self.setAccessibleName('No cover art for ' + title)
-        self.setToolTip('RetroVault placeholder · No cover image found')
+        self.setToolTip(title + '\nRetroVault illustration · No cover image found')
+
+    def _lettering(self, painter, sun):
+        # Draw in the same 80 × 100 coordinate space as the scene. Split a
+        # longer name at a word boundary and leave the landscape visible.
+        shade = QLinearGradient(0, 54, 0, 100)
+        shade.setColorAt(0, QColor(6, 13, 25, 0))
+        shade.setColorAt(.60, QColor(6, 13, 25, 205))
+        shade.setColorAt(1, QColor(6, 13, 25, 250))
+        painter.fillRect(0, 54, 80, 46, shade)
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPixelSize(8)
+        painter.setFont(font)
+        title = self.caption
+        lines = [title]
+        if painter.fontMetrics().horizontalAdvance(title) > 70:
+            font.setPixelSize(7)
+            painter.setFont(font)
+            metrics = painter.fontMetrics()
+            if metrics.horizontalAdvance(title) > 70:
+                breaks = [i for i, ch in enumerate(title) if ch == ' ' and metrics.horizontalAdvance(title[:i]) <= 70]
+                if breaks:
+                    pos = min(breaks, key=lambda i: abs(len(title) - 2*i))
+                    lines = title[:pos], title[pos+1:]
+        painter.setPen(QColor('#f9fcff'))
+        for row, text in enumerate(lines):
+            y = 77 + (1 + 2*row - len(lines)) * 5
+            painter.drawText(QRectF(5, y-6, 70, 12), Qt.AlignmentFlag.AlignCenter,
+                             painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 70))
+        painter.setPen(sun)
+        font.setPixelSize(4)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.3)
+        painter.setFont(font)
+        painter.drawText(QRectF(0, 88, 80, 8), Qt.AlignmentFlag.AlignCenter, 'RETROVAULT')
 
     def paintEvent(self, event):
         if self.text() != '🎮':
@@ -116,20 +167,7 @@ class CoverLabel(QLabel):
                 for i in range(0, 80, 2):
                     y = 90 - abs(41-i)//2 + ((i+seed)%7)
                     p.fillRect(i, y, 2, 100-y, near)
-            # Keep the library mark legible against water and reflections.
-            shade = QLinearGradient(0, 80, 0, 100)
-            shade.setColorAt(0, QColor(8, 16, 28, 0))
-            shade.setColorAt(1, QColor(8, 16, 28, 221))
-            p.fillRect(0, 80, 80, 20, shade)
-            # The mark distinguishes the fallback from a box scan.
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QColor(255, 255, 255, 206))
-            font = QFont(self.font())
-            font.setPixelSize(5)
-            font.setBold(True)
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.3)
-            p.setFont(font)
-            p.drawText(QRectF(0, 85, 80, 14), Qt.AlignmentFlag.AlignCenter, 'RETROVAULT')
+            self._lettering(p, sun)
 
 
 class GameCard(QWidget):
@@ -322,49 +360,7 @@ class GameCard(QWidget):
         self.title.setToolTip(self.game.name)
 
     def load_cover(self):
-        self.cover.clear()
-        self.cover.setToolTip("")
-        self.cover.setAccessibleName("Cover for " + str(self.game.name))
-
-
-        if getattr(
-            self.game,
-            "artwork",
-            None
-        ):
-
-
-            pixmap = QPixmap(
-                self.game.artwork
-            )
-
-
-            if not pixmap.isNull():
-
-
-                self.cover.setPixmap(
-
-                    pixmap.scaled(
-
-                        self.cover.width(),
-
-                        self.cover.height(),
-
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-
-                    )
-
-                )
-
-
-                return
-
-
-
-        self.cover.set_missing(self.game)
-
-
+        self.cover.show_cover(self.game)
 
     def mousePressEvent(self, event):
 

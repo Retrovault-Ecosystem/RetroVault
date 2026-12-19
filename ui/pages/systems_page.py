@@ -1,8 +1,9 @@
 from services.library.library_service import LibraryService
-from PyQt6.QtCore import Qt, pyqtSignal
+from ui.widgets.play_setup import SetupNotice
+from ui.widgets.system_browser import KEY, KINDS, SystemBrowser
+from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -10,6 +11,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QScrollArea,
+    QSizePolicy,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -22,7 +24,9 @@ from services.rvdb import (
 
 
 class SystemsPage(QWidget):
-    """Browse platform metadata and relationships supplied by RVDB."""
+    """Browse Library connections and, when supplied, the offline RetroArch menu."""
+
+    add_games_requested = pyqtSignal()
 
     library_requested = pyqtSignal(str)
     library_favorites_requested = pyqtSignal(str)
@@ -36,10 +40,15 @@ class SystemsPage(QWidget):
         service: RVDBService | None = None,
         games_provider=None,
         recent_provider=None,
+        *,
+        families=None,
     ):
         super().__init__()
 
         self.service = service
+        self.families = families
+        self._local_platforms = {}
+        self._library_ids = set()
         self.games_provider = games_provider
         self.recent_provider = recent_provider
 
@@ -71,7 +80,7 @@ class SystemsPage(QWidget):
             "All Categories"
         )
 
-        self.system_list = QListWidget()
+        self.system_list = SystemBrowser() if families else QListWidget()
 
         self._platforms = []
 
@@ -199,319 +208,166 @@ class SystemsPage(QWidget):
         self._load_systems()
 
     def _build_ui(self) -> None:
-        main_layout = QVBoxLayout(self)
+        main = QVBoxLayout(self)
+        main.setContentsMargins(20, 16, 20, 12)
+        main.setSpacing(10)
+        title = QHBoxLayout()
+        title.addWidget(self.title_label)
+        title.addStretch()
+        title.addWidget(self.count_label)
+        main.addLayout(title)
+        if self.families:
+            self.subtitle_label.setText('Choose a family to see its systems, or type a name to find one.')
+            self.search_input.setPlaceholderText('Find a system, like NES or Atari 7800')
+        self.subtitle_label.setWordWrap(True)
+        main.addWidget(self.subtitle_label)
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setAccessibleName('Find a system')
+        self.category_filter.setAccessibleName('Show systems')
+        self.category_filter.setMinimumHeight(36)
+        filters = QHBoxLayout()
+        filters.addWidget(self.search_input, 1)
+        filters.addWidget(self.category_filter)
+        self.reset_filter = QPushButton('Clear')
+        self.reset_filter.setAccessibleName('Show all systems')
+        self.reset_filter.setObjectName('SystemsSecondaryAction')
+        self.reset_filter.clicked.connect(self._reset)
+        filters.addWidget(self.reset_filter)
+        main.addLayout(filters)
 
-        main_layout.setContentsMargins(
-            32,
-            28,
-            32,
-            28,
+        content = QHBoxLayout()
+        content.setSpacing(14)
+        self.system_list.setMinimumWidth(206)
+        content.addWidget(self.system_list, 2)
+        frame = QFrame()
+        frame.setObjectName('SystemsDetailsPanel')
+        details = QVBoxLayout(frame)
+        details.setContentsMargins(16, 16, 16, 16)
+        details.setSpacing(10)
+        for label in (self.name_label, self.id_label):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            details.addWidget(label)
+        self.setup_notice = SetupNotice()
+        details.addWidget(self.setup_notice)
+
+        self.shortcuts = QWidget()
+        self.shortcuts.setObjectName('SystemContent')
+        jumps = QVBoxLayout(self.shortcuts)
+        jumps.setContentsMargins(0, 6, 0, 0)
+        self.shortcuts_title = self._section_label('Popular systems')
+        jumps.addWidget(self.shortcuts_title)
+        self.jumps = []
+        for _ in range(4):
+            button = QPushButton()
+            button.setObjectName('SystemShortcut')
+            button.clicked.connect(lambda checked=False, b=button: self._jump(b.property('system')))
+            jumps.addWidget(button)
+            self.jumps.append(button)
+        self.shortcuts.hide()
+        details.addWidget(self.shortcuts)
+
+        self.library_panel = QWidget()
+        self.library_panel.setObjectName('SystemContent')
+        actions = QVBoxLayout(self.library_panel)
+        actions.setContentsMargins(0, 2, 0, 4)
+        self.metrics = (
+            ('View games', self.library_games_value, self.view_library_button),
+            ('Favorites', self.library_favorites_value, self.view_favorites_button),
+            ('Recently played', self.library_recent_value, self.view_recent_button),
+            ('Collections', self.library_collections_value, self.view_collections_button),
         )
-        self.status_label.setObjectName(
-            "SystemsStatus"
-        )
-        main_layout.setSpacing(16)
+        for name, value, button in self.metrics:
+            value.setParent(self.library_panel)
+            value.hide()
+            button.setText(name)
+            actions.addWidget(button)
+        details.addWidget(self.library_panel)
+        self.studio_button = QPushButton('Edit media…')
+        self.studio_button.setToolTip('Set pictures, video folders and screen effects for this system in Media Studio.')
+        self.studio_button.hide()
+        details.addWidget(self.studio_button)
+        self.add_games = QPushButton('Add games from a folder…')
+        self.add_games.setObjectName('SystemsPrimaryAction')
+        self.add_games.setToolTip('Choose a folder to scan. Your files stay where they are.')
+        self.add_games.clicked.connect(self.add_games_requested)
+        self.add_games.hide()
+        details.addWidget(self.add_games)
 
-
-        secondary_style = """
-            font-size: 13px;
-            color: #9aa0a6;
-        """
-
-
-        main_layout.addWidget(
-            self.title_label
-        )
-        main_layout.addWidget(
-            self.subtitle_label
-        )
-        main_layout.addWidget(
-            self.count_label
-        )
-
-        browser_controls = QHBoxLayout()
-        browser_controls.setSpacing(12)
-
-        browser_controls.addWidget(
-            self.search_input,
-            2,
-        )
-        browser_controls.addWidget(
-            self.category_filter,
-            1,
-        )
-
-        main_layout.addLayout(
-            browser_controls
-        )
-
-        content_layout = QHBoxLayout()
-        content_layout.setSpacing(20)
-
-        self.system_list.setMinimumWidth(
-            320
-        )
-        self.system_list.setAlternatingRowColors(
-            True
-        )
-
-        content_layout.addWidget(
-            self.system_list,
-            2,
-        )
-
-        details_frame = QFrame()
-        details_frame.setFrameShape(
-            QFrame.Shape.StyledPanel
-        )
-
-        details_layout = QVBoxLayout(
-            details_frame
-        )
-        details_layout.setContentsMargins(
-            24,
-            24,
-            24,
-            24,
-        )
-        details_layout.setSpacing(12)
-
-
-        self.id_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-
-        details_layout.addWidget(
-            self.name_label
-        )
-        details_layout.addWidget(
-            self.id_label
-        )
-
-        details_layout.addWidget(
-            self._section_label(
-                "Local Library"
-            )
-        )
-
-        library_grid = QGridLayout()
-        library_grid.setHorizontalSpacing(24)
-        library_grid.setVerticalSpacing(10)
-
-        for row, (
-            label_text,
-            value_label,
-        ) in enumerate(
-            (
-                (
-                    "Games",
-                    self.library_games_value,
-                ),
-                (
-                    "Favorites",
-                    self.library_favorites_value,
-                ),
-                (
-                    "Recently Played",
-                    self.library_recent_value,
-                ),
-                (
-                    "Collections",
-                    self.library_collections_value,
-                ),
-            )
+        self.more = QPushButton('Show system details')
+        self.more.setObjectName('SystemsSecondaryAction')
+        self.more.setCheckable(True)
+        details.addWidget(self.more)
+        self.reference = QWidget()
+        self.reference.setObjectName('SystemContent')
+        fields = QVBoxLayout(self.reference)
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(6)
+        self.field_labels = {}
+        for name, value in (
+            ('Type', self.category_value), ('Made by', self.manufacturer_value),
+            ('First released', self.release_year_value), ('Generation', self.generation_value),
+            ('Game media', self.media_value), ('File types', self.extensions_value),
+            ('Also called', self.aliases_value), ('RetroArch support', self.retroarch_value),
+            ('Cores in RetroVault’s catalog', self.cores_value),
+            ('Other emulators', self.emulators_value), ('Launchers', self.frontends_value),
         ):
-            label = QLabel(label_text)
-            label.setObjectName(
-                "SystemsMetricLabel"
-            )
-
-            value_label.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-
-            library_grid.addWidget(
-                label,
-                row,
-                0,
-                Qt.AlignmentFlag.AlignTop,
-            )
-            library_grid.addWidget(
-                value_label,
-                row,
-                1,
-            )
-
-        library_grid.setColumnStretch(
-            1,
-            1,
-        )
-
-        details_layout.addLayout(
-            library_grid
-        )
-
-        details_layout.addWidget(
-            self.view_library_button
-        )
-        details_layout.addWidget(
-            self.view_favorites_button
-        )
-        details_layout.addWidget(
-            self.view_recent_button
-        )
-
-        details_layout.addWidget(
-            self.view_collections_button
-        )
-
-
-        details_layout.addSpacing(8)
-        details_layout.addWidget(
-            self._section_label(
-                "Platform Information"
-            )
-        )
-
-        info_grid = QGridLayout()
-        info_grid.setHorizontalSpacing(24)
-        info_grid.setVerticalSpacing(10)
-
-        fields = [
-            (
-                "Category",
-                self.category_value,
-            ),
-            (
-                "Manufacturer",
-                self.manufacturer_value,
-            ),
-            (
-                "Release Year",
-                self.release_year_value,
-            ),
-            (
-                "Generation",
-                self.generation_value,
-            ),
-            (
-                "Media",
-                self.media_value,
-            ),
-            (
-                "File Extensions",
-                self.extensions_value,
-            ),
-            (
-                "Aliases",
-                self.aliases_value,
-            ),
-            (
-                "RetroArch",
-                self.retroarch_value,
-            ),
-        ]
-
-        for row, (
-            label_text,
-            value_label,
-        ) in enumerate(fields):
-            label = QLabel(label_text)
-            label.setObjectName(
-                "SystemsFieldLabel"
-            )
-
-            value_label.setWordWrap(True)
-            value_label.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-
-            info_grid.addWidget(
-                label,
-                row,
-                0,
-                Qt.AlignmentFlag.AlignTop,
-            )
-
-            info_grid.addWidget(
-                value_label,
-                row,
-                1,
-            )
-
-        info_grid.setColumnStretch(
-            1,
-            1,
-        )
-
-        details_layout.addLayout(
-            info_grid
-        )
-
-        details_layout.addSpacing(12)
-        details_layout.addWidget(
-            self._section_label(
-                "Emulation Relationships"
-            )
-        )
-
-        details_layout.addWidget(
-            self._relationship_label(
-                "Supported Cores"
-            )
-        )
-        details_layout.addWidget(
-            self.cores_value
-        )
-
-        details_layout.addSpacing(6)
-
-        details_layout.addWidget(
-            self._relationship_label(
-                "Standalone Emulators"
-            )
-        )
-        details_layout.addWidget(
-            self.emulators_value
-        )
-
-        details_layout.addSpacing(6)
-
-        details_layout.addWidget(
-            self._relationship_label(
-                "Frontends"
-            )
-        )
-        details_layout.addWidget(
-            self.frontends_value
-        )
-
-        details_layout.addSpacing(12)
-        details_layout.addStretch()
-
-        scroll = QScrollArea()
-        self.system_details_scroll = scroll
+            title = self._relationship_label(name)
+            self.field_labels[value] = title
+            title.setWordWrap(True)
+            value.setWordWrap(True)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            fields.addWidget(title)
+            fields.addWidget(value)
+        self.module_title = self._section_label('Cores listed by Libretro')
+        self.modules = QLabel()
+        for label in (self.module_title, self.modules):
+            label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            fields.addWidget(label)
+            label.hide()
+        self.modules.setObjectName('SystemsFieldValue')
+        self.more.toggled.connect(self._details_visible)
+        self._details_visible(not self.families)
+        self.more.setVisible(bool(self.families))
+        details.addWidget(self.reference)
+        details.addStretch()
+        scroll = self.system_details_scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(
-            QFrame.Shape.NoFrame
-        )
-        scroll.setWidget(
-            details_frame
-        )
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(frame)
+        content.addWidget(scroll, 3)
+        main.addLayout(content, 1)
+        self.status_label.setObjectName('SystemsStatus')
+        self.status_label.setWordWrap(True)
+        main.addWidget(self.status_label)
 
-        content_layout.addWidget(
-            scroll,
-            3,
-        )
+    def _details_visible(self, visible):
+        self.reference.setVisible(visible)
+        self.more.setText('Hide system details' if visible else 'Show system details')
 
-        main_layout.addLayout(
-            content_layout,
-            1,
-        )
+    def _reset(self):
+        with QSignalBlocker(self.category_filter), QSignalBlocker(self.search_input):
+            self.category_filter.setCurrentIndex(0)
+            self.search_input.clear()
+        self._apply_filters()
+        self.search_input.setFocus()
 
-        main_layout.addWidget(
-            self.status_label
-        )
+    def _jump(self, key):
+        self._reset()
+        item = self.system_list.rows[key]
+        if item.isHidden():
+            family = self.system_list.entries[key].family
+            self.system_list.toggle(self.system_list.headers[family])
+        self.system_list.setCurrentItem(item)
+        self.system_list.scrollToItem(item)
+        self.system_list.setFocus()
 
     @staticmethod
     def _section_label(
@@ -565,6 +421,20 @@ class SystemsPage(QWidget):
         )
 
     def _load_systems(self) -> None:
+        if self.families:
+            if self.service is not None:
+                self._local_platforms = {p.id: p for p in self.service.platforms()}
+            self.system_list.populate(self.families, self._local_platforms)
+            self.system_list.selection_updated.connect(
+                lambda: self._system_selected(self.system_list.currentItem(), None))
+            with QSignalBlocker(self.category_filter):
+                self.category_filter.clear()
+                self.category_filter.addItem('All systems')
+                self.category_filter.addItem('In my Library', 'local')
+                for kind, title in KINDS.items():
+                    self.category_filter.addItem(title, kind)
+            self.refresh_page()
+            return
         self.system_list.clear()
         self.category_filter.clear()
         self.category_filter.addItem(
@@ -616,6 +486,15 @@ class SystemsPage(QWidget):
         self._apply_filters()
 
     def _apply_filters(self) -> None:
+        self.reset_filter.setEnabled(
+            bool(self.search_input.text()) or self.category_filter.currentIndex() > 0)
+        if self.families:
+            visible = self.system_list.filter_rows(
+                self.search_input.text(), self.category_filter.currentData(), self._library_ids)
+            total = len(self.system_list.entries)
+            count = f'{visible} of {total}' if visible != total else str(total)
+            self.count_label.setText(f'{count} entries')
+            return
         if self.service is None:
             return
 
@@ -756,6 +635,23 @@ class SystemsPage(QWidget):
         previous: QListWidgetItem | None,
     ) -> None:
         del previous
+        self.studio_button.hide()
+        if self.families:
+            self.system_details_scroll.verticalScrollBar().setValue(0)
+            self._clear_details()
+            self.more.setChecked(False)
+            self.more.hide()
+            self.add_games.hide()
+            self.library_panel.hide()
+            self.shortcuts.hide()
+            self.status_label.setText('Browsing here won’t download anything or change how games play.')
+            entry = self.system_list.entries.get(current.data(KEY)) if current else None
+            if not entry:
+                self._overview()
+                return
+            self._show_entry(entry)
+            if entry.key not in self._local_platforms:
+                return
 
         if current is None:
             self._clear_details()
@@ -858,97 +754,108 @@ class SystemsPage(QWidget):
             platform.id
         )
 
+        if self.families:
+            self._finish_entry()
+            return
         self.status_label.setText(
             "Showing live data from the "
             "local RVDB data bundle."
         )
 
-    def _request_library(self) -> None:
-        current = self.system_list.currentItem()
-
-        if current is None:
+    def _overview(self):
+        self._details_visible(False)
+        self.shortcuts.hide()
+        self.add_games.hide()
+        if not any(self.system_list.members.values()):
+            self.name_label.setText('No systems found')
+            if not self.search_input.text() and self.category_filter.currentData() == 'local':
+                self.id_label.setText('Choose a folder of game files to get started.')
+                self.add_games.setVisible(bool(self._local_platforms))
+            else:
+                self.id_label.setText('Try a shorter name, or choose Clear to see all systems.')
             return
+        self.shortcuts.show()
+        self.name_label.setText('Which system?')
+        self.id_label.setText('Pick a shortcut below or open a family on the left.')
+        local = self._library_ids & self.system_list.entries.keys()
+        if local:
+            self.shortcuts_title.setText('In your Library')
+            keys = sorted(local, key=lambda key: self.system_list.entries[key].name)
+        else:
+            self.shortcuts_title.setText('Popular systems')
+            keys = ['platform.' + suffix for suffix in (
+                'nintendo.nes', 'nintendo.snes', 'sega.genesis', 'atari.7800')]
+            self.add_games.setVisible(bool(self._local_platforms))
+        for i, button in enumerate(self.jumps):
+            entry = self.system_list.entries.get(keys[i]) if i < len(keys) else None
+            button.setVisible(bool(entry))
+            if entry:
+                button.setText(entry.name.replace('&', '&&') + '   ›')
+                button.setProperty('system', entry.key)
 
-        platform_id = current.data(
-            Qt.ItemDataRole.UserRole
-        )
-
-        if not platform_id:
+    def _show_entry(self, entry):
+        self.modules.setText(', '.join(entry.core_names))
+        self.module_title.setVisible(bool(entry.cores))
+        self.modules.setVisible(bool(entry.cores))
+        if entry.key in self._local_platforms:
             return
+        self.name_label.setText(entry.name)
+        if self._local_platforms:
+            reason = 'You can look up this system here. RetroVault can’t start its games yet.'
+        else:
+            reason = 'The local system list is unavailable. You can still browse this guide.'
+        self.id_label.setText(reason)
+        self.category_value.setText(KINDS.get(entry.kind, 'Other'))
+        if entry.collections:
+            self.aliases_value.setText(' · '.join(entry.collections))
+        if not entry.cores:
+            self.retroarch_value.setText('No matching core is listed in the offline guide.')
+        self._finish_entry()
+        self.more.hide()
+        self._details_visible(True)
 
-        self.library_requested.emit(
-            str(platform_id)
-        )
+    def _finish_entry(self):
+        for value, title in self.field_labels.items():
+            shown = value.text() not in ('', '—', self.EMPTY)
+            title.setVisible(shown)
+            value.setVisible(shown)
+        self.status_label.setText('A core is a plug-in that plays games. The core list includes ones you may need to install.')
 
-    def _request_library_favorites(self) -> None:
-        current = self.system_list.currentItem()
+    def _platform_key(self):
+        item = self.system_list.currentItem()
+        key = item.data(KEY) if item else None
+        return key if not self.families or key in self._local_platforms else None
 
-        if current is None:
-            return
+    def _open_library(self, signal):
+        key = self._platform_key()
+        if key:
+            signal.emit(str(key))
 
-        platform_id = current.data(
-            Qt.ItemDataRole.UserRole
-        )
+    def _request_library(self):
+        self._open_library(self.library_requested)
 
-        if not platform_id:
-            return
+    def _request_library_favorites(self):
+        self._open_library(self.library_favorites_requested)
 
-        self.library_favorites_requested.emit(
-            str(platform_id)
-        )
+    def _request_library_recent(self):
+        self._open_library(self.library_recent_requested)
 
-    def _request_library_recent(self) -> None:
-        current = self.system_list.currentItem()
-
-        if current is None:
-            return
-
-        platform_id = current.data(
-            Qt.ItemDataRole.UserRole
-        )
-
-        if not platform_id:
-            return
-
-        self.library_recent_requested.emit(
-            str(platform_id)
-        )
-
-    def _request_library_collections(self) -> None:
-        current = self.system_list.currentItem()
-
-        if current is None:
-            return
-
-        platform_id = current.data(
-            Qt.ItemDataRole.UserRole
-        )
-
-        if not platform_id:
-            return
-
-        self.library_collections_requested.emit(
-            str(platform_id)
-        )
+    def _request_library_collections(self):
+        self._open_library(self.library_collections_requested)
 
     def refresh_page(self) -> None:
-        current = (
-            self.system_list.currentItem()
-        )
-
-        if current is None:
-            return
-
-        platform_id = current.data(
-            Qt.ItemDataRole.UserRole
-        )
-
-        if not platform_id:
-            return
-
-        self._show_library_counts(
-            str(platform_id)
-        )
+        if self.families:
+            games = self.games_provider() if self.games_provider else ()
+            self._library_ids = {g.rvdb_platform_id for g in games if getattr(g, 'rvdb_platform_id', '')}
+            if self.category_filter.currentData() == 'local' or not self.system_list.currentItem():
+                self._apply_filters()
+                return
+            if not self.system_list.currentItem().data(KEY):
+                self._overview()
+                return
+        platform_id = self._platform_key()
+        if platform_id:
+            self._show_library_counts(str(platform_id))
 
     def _show_library_counts(self, platform_id: str) -> None:
         provider = getattr(self, 'statistics_provider', None)
@@ -969,6 +876,22 @@ class SystemsPage(QWidget):
             label.setText(self.EMPTY if count is None else str(count))
             label.setToolTip(stats.get('errors', {}).get(key, ''))
             button.setEnabled(count is not None and count > 0)
+        if self.families:
+            empty = stats['games'] == 0
+            self.library_panel.setVisible(not empty)
+            self.studio_button.setVisible(bool(self.studio_button.property('connected'))
+                                          and platform_id in self._local_platforms)
+            self.add_games.setVisible(empty)
+            self.more.show()
+            for name, value, button in self.metrics:
+                button.setVisible(button.isEnabled())
+                button.setText(f'{name}  ·  {value.text()}')
+            if empty:
+                self.id_label.setText('No games here yet. Choose a folder with your game files.')
+            elif stats['games'] is None:
+                self.id_label.setText('Your Library count is unavailable. Try opening Library again.')
+            else:
+                self.id_label.setText('Open your games to see covers, saves and play options.')
 
     @classmethod
     def _display_values(
@@ -1086,6 +1009,7 @@ class SystemsPage(QWidget):
             self.library_games_value,
             self.library_favorites_value,
             self.library_recent_value,
+            self.library_collections_value,
         ):
             label.setText("—")
 

@@ -547,65 +547,41 @@ class PresentationStore:
             games=games,
         )
 
-    def clear_default_overlay(
-        self,
-    ):
+    def clear_default_overlay(self):
+        self._clear_default_field('overlay')
+
+    def clear_default_shader(self):
+        self._clear_default_field('shader')
+
+    def _clear_default_field(self, field):
         source = guard.Snapshot(self.presentation_file)
         data = self.load(_source=source)
-
         self.save(
             _source=source,
-            default=replace(
-                data["default"],
-                overlay="",
-            ),
+            default=replace(data["default"], **{field: ""}),
             systems=data["systems"],
             games=data["games"],
         )
 
-    def clear_system_overlay(
-        self,
-        platform_id,
-    ):
-        if (
-            not isinstance(platform_id, str)
-            or not platform_id
-        ):
-            raise ValueError(
-                "Presentation system identity "
-                "must be a non-empty string."
-            )
+    def clear_system_overlay(self, platform_id):
+        self._clear_system_field(platform_id, 'overlay')
 
+    def clear_system_shader(self, platform_id):
+        self._clear_system_field(platform_id, 'shader')
+
+    def _clear_system_field(self, platform_id, field):
+        if not isinstance(platform_id, str) or not platform_id:
+            raise ValueError("Presentation system identity must be a non-empty string.")
         source = guard.Snapshot(self.presentation_file)
         data = self.load(_source=source)
-        systems = dict(
-            data["systems"]
-        )
-
-        current = systems.get(
-            platform_id
-        )
-
-        if current is None:
+        systems = dict(data["systems"])
+        if platform_id not in systems:
             return
-
-        updated = replace(
-            current,
-            overlay="",
-        )
-
-        if (
-            not updated.shader
-            and not updated.overlay
-            and not updated.artwork
-        ):
-            systems.pop(
-                platform_id,
-                None,
-            )
+        updated = replace(systems[platform_id], **{field: ""})
+        if updated == PresentationProfile():
+            systems.pop(platform_id)
         else:
             systems[platform_id] = updated
-
         self.save(
             _source=source,
             default=data["default"],

@@ -1,11 +1,12 @@
-"""Optional local-only presentations shared by the Library and Media Paks."""
+"""Optional local-only presentations shared by the Library and Media Packs."""
 from PyQt6.QtCore import QBuffer, QIODevice, QRect, QSize, Qt, QUrl
-from PyQt6.QtGui import QColor, QImage, QPainter
+from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter
 from PyQt6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout,
 )
 
-from services.media_paks import frame_data, frame_dimensions
+from services.media_paks import CLASSIC, THEME_FRAMES, frame_data, frame_dimensions
+from ui.themes import PALETTES
 
 
 def _opening(image):
@@ -41,6 +42,50 @@ def _opening(image):
     raise ValueError('The open area is too small for play. Try a frame with a larger, clear center.')
 
 
+def _skyline(theme):
+    """Draw the two sides of a RetroVault landscape once, outside the game."""
+    colors = PALETTES[theme]
+    image = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    if image.isNull():
+        raise ValueError('Not enough space for a themed frame.')
+    night, hill = QColor(colors.ground), QColor(colors.selection)
+    light = QColor(colors.accent)
+    horizon = QLinearGradient(0, 0, 0, 1080)
+    horizon.setColorAt(0, night)
+    horizon.setColorAt(.43, hill)
+    horizon.setColorAt(.61, light.darker(126))
+    horizon.setColorAt(.62, hill)
+    horizon.setColorAt(1, night)
+    with QPainter(image) as p:
+        p.fillRect(image.rect(), horizon)
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(132):
+            x, y = (71 * i + 31) % 1920, (53 * i + i * i) % 462
+            p.fillRect(x, y, 2 + i % 4, 2 + i % 4, light.lighter(114))
+        # Striped sun on the left, a small moon above the right ridge.
+        p.setBrush(light)
+        p.drawEllipse(32, 330, 190, 190)
+        p.drawEllipse(1762, 226, 58, 58)
+        for line in range(9):
+            p.fillRect(32, 424 + line * 12, 190, 2 + line, horizon)
+        for side in (0, 1):
+            for i in range(36):
+                x = i * 8 if side == 0 else 1912 - i * 8
+                for j, ink in enumerate((hill, QColor(colors.panel), night)):
+                    peak = abs((i + 11 * side + j * 17) % 35 - 18)
+                    y = min(678, 408 + j * 67 + (peak + (i * 19 + j) % 4) * 8)
+                    p.fillRect(x, y, 8, 678 - y, ink)
+            for i in range(50):
+                x = (19 * i + i * i) % 246
+                p.fillRect(x if not side else 1656 + x, 688 + 7 * i, 10 + i % 11, 3, hill)
+        for line in range(19):
+            span = 97 - line * 4
+            p.fillRect(127 - span // 2 + (line * 7) % 21, 686 + line * 9, span, 4, light)
+        p.fillRect(256, 10, 1408, 1060, light)
+        p.fillRect(258, 12, 1404, 1056, night)
+    return image, (264, 18, 1392, 1044)
+
+
 class Bezel:
     """Decode once, scale on resize only. The game is drawn last in its original aspect."""
 
@@ -49,7 +94,10 @@ class Bezel:
         image = QImage.fromData(data, 'PNG')
         if image.isNull() or (image.width(), image.height()) != size:
             raise ValueError('This frame could not be opened. Check the PNG file.')
-        self.opening = QRect(*(opening or _opening(image)))
+        self._prepare(image, opening or _opening(image))
+
+    def _prepare(self, image, opening):
+        self.opening = QRect(*opening)
         if self.opening.isEmpty() or not image.rect().contains(self.opening):
             raise ValueError('This frame does not fit the picture.')
         self.image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
@@ -57,6 +105,10 @@ class Bezel:
 
     @classmethod
     def saved(cls, console, selection):
+        if console in CLASSIC and selection in THEME_FRAMES:
+            frame = cls.__new__(cls)
+            frame._prepare(*_skyline(THEME_FRAMES[selection]))
+            return frame
         return cls(*frame_data(console, selection))
 
     def paint(self, painter, area):
@@ -81,6 +133,94 @@ class Bezel:
         return screen.intersected(area)
 
 
+def _sample(painter, rect, frame, *, console='', hint=''):
+    """Fit a 4:3 guide inside the very same aperture used during play."""
+    painter.fillRect(rect, Qt.GlobalColor.black)
+    screen = frame.paint(painter, rect) if frame is not None else rect
+    if screen.isEmpty():
+        return
+    width = min(screen.width(), round(screen.height() * 4 / 3))
+    height = min(screen.height(), round(screen.width() * .75))
+    field = QRect(screen.x() + (screen.width() - width) // 2,
+                  screen.y() + (screen.height() - height) // 2, width, height)
+    painter.setClipRect(field)
+    sky = QLinearGradient(0, field.top(), 0, field.bottom())
+    sky.setColorAt(0, QColor('#102135'))
+    sky.setColorAt(1, QColor('#173c4b'))
+    painter.fillRect(field, sky)
+    painter.setPen(QColor('#264455'))
+    for i in range(1, 16):
+        x = field.left() + width * i // 16
+        painter.drawLine(x, field.top(), x, field.bottom())
+    for i in range(1, 12):
+        y = field.top() + height * i // 12
+        painter.drawLine(field.left(), y, field.right(), y)
+    ink = QColor('#83e1e8')
+    length, stroke = max(4, width // 28), max(1, width // 380)
+    for x in (field.left(), field.right() + 1 - length):
+        for y in (field.top(), field.bottom() + 1 - length):
+            painter.fillRect(x, y if y == field.top() else y + length - stroke, length, stroke, ink)
+            painter.fillRect(x if x == field.left() else x + length - stroke, y, stroke, length, ink)
+    painter.setPen(QColor('#e2f9ff'))
+    center = Qt.AlignmentFlag.AlignCenter
+    if not console:
+        painter.drawText(field, center, 'Game screen')
+        return
+    font = painter.font()
+    font.setBold(True)
+    font.setPixelSize(max(16, width // 24))
+    painter.setFont(font)
+    painter.drawText(field, center, 'RetroVault')
+    font.setPixelSize(max(12, width // 58))
+    font.setBold(False)
+    painter.setFont(font)
+    painter.drawText(field.translated(0, height // 15), center, f'{console}   ·   4:3 preview')
+    painter.drawText(field.translated(0, height * 2 // 5), center, hint)
+    bar = max(4, width // 42)
+    for i, tone in enumerate(('#70dfcd', '#60baff', '#b49dfe', '#ff8e97', '#f9bb7d', '#ffdf8e')):
+        painter.fillRect(field.center().x() + (i - 3) * bar, field.center().y() - height // 10,
+                         bar - 1, bar // 2, QColor(tone))
+
+
+class FullScreenPreview(QDialog):
+    """A display-only comparison. It has no settings writer or launch authority."""
+    def __init__(self, parent, console, frame):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setWindowTitle(f'{console} full-screen preview')
+        self.console, self.frame = console, frame
+        self.show_frame = frame is not None
+        self._describe()
+
+    def _describe(self):
+        self.hint = 'Esc or click to return'
+        if self.frame is not None:
+            choice = 'Hide' if self.show_frame else 'Show'
+            self.hint = f'F10   {choice} frame      ·      ' + self.hint
+        self.setAccessibleDescription(self.hint)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            _sample(painter, self.rect(), self.frame if self.show_frame else None,
+                    console=self.console, hint=self.hint)
+
+    def keyPressEvent(self, event):
+        if event.isAutoRepeat():
+            return
+        if event.key() == Qt.Key.Key_F10 and self.frame is not None:
+            self.show_frame = not self.show_frame
+            self._describe()
+            self.update()
+        elif event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F11, Qt.Key.Key_Return, Qt.Key.Key_Space):
+            self.reject()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        self.reject()
+
+
 class FramePreview(QFrame):
     def __init__(self):
         super().__init__()
@@ -90,20 +230,7 @@ class FramePreview(QFrame):
 
     def paintEvent(self, event):
         with QPainter(self) as p:
-            p.fillRect(self.rect(), QColor('#070b10'))
-            area = self.frame.paint(p, self.rect()) if self.frame is not None else self.rect()
-            # The preview is deliberately not a screenshot of a particular game.
-            width = min(area.width(), round(area.height() * 4/3))
-            field = QRect(0, 0, width, min(area.height(), round(width * .75)))
-            field.moveCenter(area.center())
-            p.fillRect(field, QColor('#173041'))
-            p.setPen(QColor('#24465a'))
-            for i in range(1, 10):
-                x, y = field.x() + i*field.width()//10, field.y() + i*field.height()//10
-                p.drawLine(x, field.top(), x, field.bottom())
-                p.drawLine(field.left(), y, field.right(), y)
-            p.setPen(QColor('#d4f3ff'))
-            p.drawText(field, Qt.AlignmentFlag.AlignCenter, 'Game screen')
+            _sample(p, self.rect(), self.frame)
 
 
 class MoviePreview(QDialog):

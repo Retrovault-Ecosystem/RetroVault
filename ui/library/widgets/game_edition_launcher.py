@@ -1,5 +1,5 @@
 from services.library.game_variants import normalize_variant_category
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -25,6 +25,23 @@ _CATEGORY_ORDER = tuple(
     category.value
     for category in VariantCategory
 )
+
+
+class _EditionRow(QFrame):
+    """Clicking a filename is equivalent to selecting its radio button."""
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.choice.click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def highlight(self, chosen):
+        self.setProperty("chosen", chosen)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
 
 
 class GameEditionLauncher(QDialog):
@@ -64,17 +81,12 @@ class GameEditionLauncher(QDialog):
 
         self.setModal(True)
 
-        self.setMinimumSize(
-            620,
-            520,
-        )
-
-        self.resize(
-            720,
-            620,
-        )
-
         self._build_ui()
+        area = self.screen().availableGeometry()
+        groups = len(self.grouped_variants(game))
+        height = 218 + 66 * groups + 66 * len(self._variant_buttons)
+        self.setMinimumSize(454, 334)
+        self.resize(min(654, area.width()-54), min(height, 665, area.height()-82))
 
     @property
     def selected_variant(self):
@@ -209,73 +221,17 @@ class GameEditionLauncher(QDialog):
     @staticmethod
     def edition_label(variant):
         labels = []
-
-        region = str(
-            variant.get(
-                "region",
-                "",
-            )
-            or ""
-        ).strip()
-
-        language = str(
-            variant.get(
-                "language",
-                "",
-            )
-            or ""
-        ).strip()
-
-        revision = str(
-            variant.get(
-                "revision",
-                "",
-            )
-            or ""
-        ).strip()
-
-        explicit_label = str(
-            variant.get(
-                "label",
-                "",
-            )
-            or ""
-        ).strip()
-
-        for value in (
-            region,
-            language,
-            revision,
-        ):
-            if (
-                value
-                and value not in labels
-            ):
-                labels.append(value)
-
-        if (
-            explicit_label
-            and explicit_label not in labels
-        ):
-            labels.append(
-                explicit_label
-            )
-
-        if labels:
-            return " • ".join(labels)
-
-        name = str(
-            variant.get(
-                "name",
-                "",
-            )
-            or ""
-        ).strip()
-
-        if name:
-            return name
-
-        return "Game Edition"
+        if variant.get("preferred"):
+            labels.append("Recommended")
+        for field in ("region", "language", "revision"):
+            value = str(variant.get(field) or "").strip()
+            if value and value not in labels:
+                labels.append(f"Revision {value}" if field == "revision" else value)
+        if str(variant.get("rom") or "").lower().endswith(".7z"):
+            labels.append("7z archive")
+        if not labels or labels == ["Recommended"]:
+            labels.append(str(variant.get("name") or variant.get("label") or "Game edition"))
+        return "  ·  ".join(labels)
 
     @staticmethod
     def edition_detail(variant):
@@ -334,6 +290,7 @@ class GameEditionLauncher(QDialog):
             "LibraryEditionTitle"
         )
 
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setWordWrap(True)
 
         root.addWidget(title)
@@ -344,14 +301,8 @@ class GameEditionLauncher(QDialog):
             )
         )
 
-        subtitle = QLabel(
-            (
-                f"{len(variants)} playable "
-                f"{'edition' if len(variants) == 1 else 'editions'} "
-                "available. Choose the version you want RetroVault "
-                "to launch."
-            )
-        )
+        names = Counter(self.edition_detail(item) for item in variants)
+        subtitle = QLabel(f"Which version would you like to play?  ·  {len(variants)} available")
 
         subtitle.setObjectName(
             "LibraryEditionSubtitle"
@@ -442,7 +393,7 @@ class GameEditionLauncher(QDialog):
             )
 
             for variant in editions:
-                row = QFrame()
+                row = _EditionRow()
 
                 row.setObjectName(
                     "LibraryEditionRow"
@@ -464,12 +415,15 @@ class GameEditionLauncher(QDialog):
                 button = QRadioButton(
                     self.edition_label(
                         variant
-                    )
+                    ).replace("&", "&&")
                 )
 
                 button.setObjectName(
                     "LibraryEditionChoice"
                 )
+                row.choice = button
+                row.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.toggled.connect(row.highlight)
 
                 button.setProperty(
                     "variantRecord",
@@ -508,9 +462,14 @@ class GameEditionLauncher(QDialog):
                 )
 
                 if detail_text:
+                    if names[detail_text] > 1:
+                        detail_text = str(variant["rom"])
+                    button.setAccessibleDescription(detail_text)
                     detail = QLabel(
                         detail_text
                     )
+                    detail.setTextFormat(Qt.TextFormat.PlainText)
+                    detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
                     detail.setObjectName(
                         "LibraryEditionDetail"

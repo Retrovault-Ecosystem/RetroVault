@@ -325,7 +325,20 @@ def _application_files(repo):
     # Include only these imports, never a recursive copy of untracked files.
     if 'ui/pages/visuals_page.py' in tracked:
         required.update({'services/media_paks.py', 'ui/pages/media_paks.py', 'ui/widgets/media_preview.py',
-                         'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg'})
+                         'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg',
+                         'services/emulators/play_setup.py', 'ui/widgets/play_setup.py', 'ui/library/quick_find.py',
+                         'services/artwork/catalog.py', 'services/artwork/collection.py',
+                         'services/artwork/download.py', 'services/artwork/shelf.py',
+                         'services/media_catalog.py', 'ui/library/artwork_jobs.py',
+                         'ui/library/widgets/artwork_viewer.py', 'ui/library/widgets/box_art.py',
+                         'ui/pages/artwork.py', 'ui/pages/media_downloads.py',
+                         'ui/widgets/media_download.py',
+                         'services/retroarch/system_index.py', 'ui/widgets/system_browser.py',
+                         'ui/widgets/play_guide.py', 'ui/navigation/workspaces.py', 'ui/pages/media_hub.py',
+                         'services/emumovies.py', 'services/media_archive.py',
+                         'ui/pages/emumovies.py', 'ui/widgets/emumovies_browser.py',
+                         'ui/library/widgets/media_studio.py', 'ui/library/widgets/studio_targets.py',
+                         'ui/library/widgets/studio_editors.py', 'ui/library/widgets/studio_assets.py'})
     for name in sorted((tracked | required) - {''}):
         if name in TOP or PurePosixPath(name).parts[0] in ROOTS:
             path = repo / name

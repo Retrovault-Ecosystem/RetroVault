@@ -418,3 +418,43 @@ def test_launcher_normalizes_a7_category_titles_to_stable_keys():
             ._category_key(source)
             == expected
         )
+
+
+def test_play_prompts_once_routes_selected_file_and_cancel_does_not_launch():
+    from PyQt6.QtCore import QTimer
+    from ui.library.details.game_details import GameDetails
+    app = _app()
+    first, second = make_game('Mega Man (USA).nes'), make_game('Megaman.7z')
+    family, = LibraryCanonicalizer().canonicalize([second, first])
+    details = GameDetails()
+    details.current_game = family
+    picked = []
+
+    def choose_archive():
+        dialog = app.activeModalWidget()
+        chosen = next(b for b in dialog.button_group.buttons()
+                      if b.property('variantRecord')['rom'] == second.rom)
+        chosen.click()
+        picked.append(chosen.text())
+        dialog.launch_button.click()
+
+    QTimer.singleShot(0, choose_archive)
+    choice = details._choose_for_play()
+    assert len(picked) == 1
+    target = details._launch_target_from_variant(choice)
+    assert target.local_file_id == second.local_file_id
+    assert target.rom == second.rom and family.rom == first.rom
+    QTimer.singleShot(0, lambda: app.activeModalWidget().reject())
+    assert details._choose_for_play() is None
+    details.current_game = first
+    assert details._choose_for_play()['rom'] == first.rom
+
+
+def test_same_named_versions_can_be_distinguished_by_folder():
+    from PyQt6.QtWidgets import QLabel
+    _app()
+    a, b = make_game('Orbit.nes'), make_game('Orbit.nes')
+    b.local_file_id, b.rom = 'file-b', '/second/Orbit.nes'
+    card, = LibraryCanonicalizer().canonicalize([a, b])
+    dialog = GameEditionLauncher(card)
+    assert {l.text() for l in dialog.findChildren(QLabel, 'LibraryEditionDetail')} == {a.rom, b.rom}

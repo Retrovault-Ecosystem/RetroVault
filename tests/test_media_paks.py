@@ -15,7 +15,7 @@ from config import ConfigLoader
 from services.library.models import Game
 from services.media_paks import (
     CONSOLES, GENESIS, MAX_CLIP_BYTES, MediaPreferences, NES, SNES, PICTURES, Picture, SOURCES, THEMES,
-    find_movie, frame_id, movie_folder, read_local_frame, theme_id,
+    find_movie, frame_id, game_display, movie_folder, read_local_frame, start_fullscreen, theme_id,
 )
 from services.settings.service import SettingsService
 from ui.pages.media_paks import bind_media
@@ -117,7 +117,7 @@ def test_only_named_pages_open_by_explicit_click(profile, paks):
     page = paks.ui
     before = profile.runtime.read_bytes()
     assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == [
-        'RetroVault Originals', 'Themes', 'Bezels', 'Overlays', 'Movies']
+        'Media Packs', 'Artwork', 'Themes', 'Bezels', 'Videos', 'Sounds', 'Creators']
     for i in range(page.tabs.count()):
         page.tabs.setCurrentIndex(i)
         profile.app.processEvents()
@@ -154,6 +154,175 @@ def test_classic_frame_geometry_follows_console_and_next_launch(profile, paks, c
     ready.apply.click()
     paks.runtime.set_desktop_frame.assert_called_with(console, None)
     assert not frame_id(profile.prefs.config(), console)
+
+
+@pytest.mark.parametrize('console', [NES, SNES])
+def test_fullscreen_does_not_apply_frame_preview_and_survives_restart(profile, paks, console):
+    panel = paks.ui.bezels
+    other = SNES if console == NES else NES
+    panel.console.setCurrentIndex(panel.console.findData(console))
+    panel.mode.setCurrentIndex(panel.mode.findData('theme.violet'))
+    assert panel.preview.frame and not panel.fullscreen.isChecked()
+    panel.fullscreen.click()
+    assert start_fullscreen(profile.prefs.config(), console)
+    assert not start_fullscreen(profile.prefs.config(), other)
+    assert not frame_id(profile.prefs.config(), console)
+    paks.runtime.set_desktop_frame.assert_not_called()
+    paks.runtime.set_desktop_fullscreen.assert_called_with(console, True)
+    panel.apply.click()
+    assert frame_id(profile.prefs.config(), console) == 'theme.violet'
+    panel.console.setCurrentIndex(panel.console.findData(other))
+    assert not panel.fullscreen.isChecked() and not panel.preview.frame
+    panel.console.setCurrentIndex(panel.console.findData(console))
+    assert panel.fullscreen.isChecked() and panel.mode.currentData() == 'theme.violet'
+    assert panel.preview.frame is not None and panel.download.isHidden()
+    service, runtime = Mock(), Mock()
+    service.native_assets.return_value = []
+    fresh = NativeVisualsPage(native_visual_service=service)
+    bind_media(fresh, profile.settings, runtime, Mock())
+    runtime.set_desktop_fullscreen.assert_any_call(console, True)
+    runtime.set_desktop_fullscreen.assert_any_call(other, False)
+    assert runtime.set_desktop_frame.call_count == 1
+    assert runtime.set_desktop_frame.call_args.args[0] == console
+    assert runtime.set_desktop_frame.call_args.args[1].opening == panel.preview.frame.opening
+    fresh.deleteLater()
+    panel.fullscreen.click()
+    assert not start_fullscreen(profile.prefs.config(), console)
+    assert frame_id(profile.prefs.config(), console) == 'theme.violet'
+    profile.browser.assert_not_called()
+
+
+def test_full_size_comparison_has_no_launch_download_or_settings_effects(profile, paks):
+    from PyQt6.QtTest import QTest
+    from ui.widgets.media_preview import FullScreenPreview
+
+    panel = paks.ui.bezels
+    paks.ui.tabs.setCurrentWidget(panel)
+    start = profile.runtime.read_bytes()
+    paks.runtime.reset_mock()
+    for key, exit_key in [('theme.lagoon', Qt.Key.Key_Escape), ('classic', Qt.Key.Key_F11), ('', None)]:
+        panel.mode.setCurrentIndex(panel.mode.findData(key))
+        panel.expand.click()
+        profile.app.processEvents()
+        modal = profile.app.activeModalWidget()
+        assert isinstance(modal, FullScreenPreview) and modal.isFullScreen()
+        assert modal.frame is panel.preview.frame
+        initial = modal.grab().toImage()
+        QTest.keyClick(modal, Qt.Key.Key_F10)
+        assert (modal.grab().toImage() != initial) == bool(key)
+        if exit_key:
+            QTest.keyClick(modal, exit_key)
+        else:
+            QTest.mouseClick(modal, Qt.MouseButton.LeftButton)
+        profile.app.processEvents()
+        assert profile.app.activeModalWidget() is None
+        assert panel.mode.currentData() == key and not panel.fullscreen.isChecked()
+    for key in ('day', 'local'):
+        panel.mode.setCurrentIndex(panel.mode.findData(key))
+        assert not panel.expand.isEnabled() and panel.pending is None
+    assert not paks.runtime.mock_calls
+    assert profile.runtime.read_bytes() == start
+    profile.browser.assert_not_called()
+
+
+def test_fullscreen_rejects_malformed_switches_and_failed_save(profile, paks, monkeypatch):
+    for value in ('true', '0', 1, [], None):
+        assert not start_fullscreen({'media_paks': {'fullscreen': {NES: value}}}, NES)
+    with pytest.raises(ValueError):
+        profile.prefs.choose_fullscreen(GENESIS, True)
+    panel = paks.ui.bezels
+    before = profile.runtime.read_bytes()
+    paks.runtime.set_desktop_fullscreen.reset_mock()
+    monkeypatch.setattr(panel.preferences.writer, 'update', Mock(side_effect=OSError('busy')))
+    panel.fullscreen.click()
+    assert not panel.fullscreen.isChecked() and 'busy' in panel.status.text()
+    paks.runtime.set_desktop_fullscreen.assert_not_called()
+    assert profile.runtime.read_bytes() == before
+
+
+@pytest.mark.parametrize('console', [NES, SNES])
+def test_game_display_is_per_file_with_inheritance_and_restart(profile, paks, console):
+    other = SNES if console == NES else NES
+    title = game(console)
+    title.local_file_id = 'first'
+    title.variants = [{'local_file_id': 'first', 'rom': '/local/title.7z'},
+                      {'local_file_id': 'second', 'rom': '/local/another.7z'}]
+    panel = paks.ui.bezels
+    paks.ui.tabs.setCurrentWidget(panel)
+    panel.console.setCurrentIndex(panel.console.findData(console))
+    panel.fullscreen.click()
+    panel.mode.setCurrentIndex(panel.mode.findData('classic'))
+    panel.apply.click()
+    original = paks.runtime.set_desktop_frame.call_args.args[1]
+    assert original
+    profile.prefs.choose_frame(other, 'theme.midnight')
+    panel.show_game(title)
+    assert panel.fullscreen.isChecked() and panel.saved == 'classic'
+    assert not panel.use_defaults.isEnabled() and not panel.console.isEnabled()
+    assert panel.edition == 'first' and 'archive' in panel.scope_note.text()
+    panel.mode.setCurrentIndex(panel.mode.findData(''))
+    panel.apply.click()
+    panel.fullscreen.click()
+    assert panel.use_defaults.isEnabled()
+    panel.editions.setCurrentIndex(1)
+    assert panel.fullscreen.isChecked() and panel.saved == 'classic'
+    panel.mode.setCurrentIndex(panel.mode.findData('theme.ember'))
+    panel.apply.click()
+    preferences = profile.prefs.config()
+    assert start_fullscreen(preferences, console) and frame_id(preferences, console) == 'classic'
+    saved = game_display(preferences, console, 'first')
+    assert saved.frame == '' and saved.fullscreen is False
+    sibling = game_display(preferences, console, 'second')
+    assert sibling.frame == 'theme.ember' and sibling.fullscreen is None
+    assert not game_display(preferences, other, 'first').customized
+    assert 'title.7z' not in profile.runtime.read_text()
+    assert paks.runtime.set_desktop_frame.call_count == 1
+    service, runtime = Mock(), Mock()
+    service.native_assets.return_value = []
+    fresh = NativeVisualsPage(native_visual_service=service)
+    bind_media(fresh, profile.settings, runtime, Mock())
+    resolve = runtime.set_desktop_display_provider.call_args.args[0]
+    assert resolve(console, 'first', original, True) == (None, False)
+    look, full = resolve(console, 'second', original, True)
+    assert isinstance(look, Bezel) and look.opening != original.opening and full
+    assert resolve(other, 'first', original, True) == (original, True)
+    assert resolve(console, 'new', original, True) == (original, True)
+    panel.use_defaults.click()
+    assert resolve(console, 'second', original, True) == (original, True)
+    assert resolve(console, 'first', original, True) == (None, False)
+    paks.ui.tabs.setCurrentIndex(0)
+    assert panel.edition is None and panel.console.isEnabled()
+    assert panel.saved == 'classic' and panel.fullscreen.isChecked()
+    fresh.deleteLater()
+
+
+def test_invalid_edition_never_opens_console_wide_edits(profile, paks):
+    panel = paks.ui.bezels
+    initial = game()
+    initial.local_file_id = 'known'
+    assert panel.show_game(initial)
+    unknown = game(SNES)
+    unknown.variants = [None, {}, {'local_file_id': '  '}, {'local_file_id': 'x' * 257}]
+    before = profile.prefs.config()
+    assert not panel.show_game(unknown)
+    assert panel.edition == 'known' and not panel.console.isEnabled()
+    assert panel.console.currentData() == NES
+    assert profile.prefs.config() == before
+
+
+def test_damaged_game_frame_never_displaces_another_games_display(profile, paks, tmp_path):
+    photo = profile.prefs.choose_frame(NES, png(), edition='a')
+    profile.prefs.choose_fullscreen(NES, True, edition='a')
+    display = paks.runtime.set_desktop_display_provider.call_args.args[0]
+    path = tmp_path/'data/retrovault/media/frames'/(photo + '.png')
+    path.write_bytes(png(False))
+    default = object()
+    assert display(NES, 'a', default, False) == (None, True)
+    assert display(NES, 'b', default, False) == (default, False)
+    before = profile.runtime.read_bytes()
+    with pytest.raises(ValueError):
+        profile.prefs.use_console_defaults(NES, '')
+    assert profile.runtime.read_bytes() == before
 
 
 def test_static_overlay_copy_is_private_and_pinned(profile, paks, tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QLabel,
     QSizePolicy,
+    QSpacerItem,
 )
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -46,19 +47,8 @@ class LibraryToolbar(QWidget):
             "LibraryToolbar"
         )
 
-        # The toolbar is deliberately split by responsibility.
-        #
-        # Discovery row:
-        #   Search | System | Sort | Favorites | Recent
-        #
-        # Workspace row:
-        #   Gallery | Details | Compact
-        #   Random | Refresh | Bulk Import | status
-        #
-        # This is not a fallback caused by clipping. It is the
-        # desktop Library composition. Neither row depends on the
-        # full application width because the sidebar and details
-        # pane reduce the Library client's usable width.
+        # Standalone the controls occupy two rows. The desktop shell has
+        # room for Library actions next to its tabs and only needs one.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout()
 
@@ -90,7 +80,7 @@ class LibraryToolbar(QWidget):
         self.search.setToolTip("Find games by title  ·  Ctrl+F")
 
         self.search.setPlaceholderText(
-            "Search games..."
+            "Find a game…"
         )
 
         self.search.setObjectName(
@@ -169,6 +159,7 @@ class LibraryToolbar(QWidget):
             "☆ Favorites"
         )
 
+        self.favorites_only.setToolTip("Show only games marked with a star. Click again to see all games.")
         self.favorites_only.setCheckable(
             True
         )
@@ -181,6 +172,7 @@ class LibraryToolbar(QWidget):
             "○ Recently Played"
         )
 
+        self.recent_only.setToolTip("Show games you’ve played recently, most recent first.")
         self.recent_only.setCheckable(
             True
         )
@@ -190,7 +182,7 @@ class LibraryToolbar(QWidget):
         )
 
         self.random_button = QPushButton(
-            "🎲 Random Game"
+            "Pick for me"
         )
 
         self.random_button.clicked.connect(
@@ -206,16 +198,22 @@ class LibraryToolbar(QWidget):
         )
 
         self.bulk_import_button = QPushButton(
-            "Bulk Import"
+            "Add games…"
         )
 
         self.bulk_import_button.clicked.connect(
             self.bulk_import_requested.emit
         )
 
+        self.artwork_button = QPushButton('Artwork…')
+        self.artwork_button.setAccessibleName('Library artwork')
+        self.artwork_button.setToolTip('Find missing artwork, refresh pictures or change the Library card style.')
+        self.artwork_button.hide()
         self.cancel_discovery_button = QPushButton('Cancel scan')
         self.cancel_discovery_button.setEnabled(False)
         self.cancel_discovery_button.hide()
+        self.bulk_import_button.setAccessibleName('Add games from a folder')
+        self.bulk_import_button.setObjectName('AddGames')
         self.bulk_import_button.setToolTip("Add games from a folder. Your game files stay where they are.")
         self.random_button.setToolTip("Pick a game from the current results without launching it.")
         self.refresh_button.setToolTip("Scan your saved game folders for changes.")
@@ -242,9 +240,8 @@ class LibraryToolbar(QWidget):
             self.search
         )
 
-        self.primary_row.addSpacing(
-            12
-        )
+        self._search_gap = QSpacerItem(12, 0)
+        self.primary_row.addSpacerItem(self._search_gap)
 
         self.primary_row.addWidget(
             self.system_filter
@@ -286,6 +283,7 @@ class LibraryToolbar(QWidget):
         self.secondary_row.addWidget(
             self.bulk_import_button
         )
+        self.secondary_row.addWidget(self.artwork_button)
 
         layout.addLayout(
             self.primary_row
@@ -308,6 +306,39 @@ class LibraryToolbar(QWidget):
         super().resizeEvent(event)
         self._fit_status()
 
+    def place_actions(self, row):
+        """Dock the original buttons beside the Library tabs, without copying any action."""
+        self.workspace_actions = row.parentWidget()
+        for button in (self.random_button, self.refresh_button, self.bulk_import_button, self.artwork_button):
+            row.addWidget(button)
+        self.primary_row.addWidget(self.view_selector)
+        self.primary_row.setStretch(0, 1)
+        self.layout().removeItem(self.secondary_row)
+        self.feedback.insertWidget(0, self.refresh_status, 1)
+        self._fit_status()
+        self.adapt(True)
+
+    def show_controls(self, visible):
+        self.setVisible(visible)
+        if hasattr(self, 'workspace_actions'):
+            self.workspace_actions.setVisible(visible)
+
+    def adapt(self, compact):
+        if getattr(self, '_compact', False) == compact:
+            return
+        self._compact = compact
+        self.search.setMinimumWidth(135 if compact else 180)
+        self.system_filter.setMinimumWidth(120 if compact else 0)
+        self._search_gap.changeSize(0 if compact else 12, 0)
+        self.primary_row.setSpacing(4 if compact else 6)
+        self.primary_row.invalidate()
+        self.recent_only.setAccessibleName("Recently Played")
+        self._recent_label(self.recent_only.isChecked())
+        self.random_button.setText('Random' if compact else 'Pick for me')
+        self.refresh_button.setText('Refresh' if compact else 'Refresh Library')
+        self.bulk_import_button.setText('Add…' if compact else 'Add games…')
+        self._fit_status()
+
     def set_scanning(self, busy):
         self.cancel_discovery_button.setVisible(busy)
         self._fit_status()
@@ -317,6 +348,10 @@ class LibraryToolbar(QWidget):
         # stable and never let the name of a file enlarge the main window.
         label = self.refresh_status
         text = label.text()
+        if hasattr(self, 'workspace_actions'):
+            label.setVisible(bool(text))
+            label.setMaximumHeight(4 * label.fontMetrics().lineSpacing() + 8)
+            return
         available = self.width() - self.secondary_row.minimumSize().width() - 36
         separate = (not self.cancel_discovery_button.isHidden() or
                     (text and ('\n' in text or label.fontMetrics().horizontalAdvance(text) > available)))
@@ -351,15 +386,11 @@ class LibraryToolbar(QWidget):
         self,
         checked,
     ):
-
-        self.recent_only.setText(
-            (
-                "● Recently Played"
-                if checked
-                else "○ Recently Played"
-            )
-        )
-
+        self._recent_label(checked)
         self.recent_changed.emit(
             checked
         )
+
+    def _recent_label(self, checked):
+        label = 'Recent' if getattr(self, '_compact', False) else 'Recently Played'
+        self.recent_only.setText(('● ' if checked else '○ ') + label)

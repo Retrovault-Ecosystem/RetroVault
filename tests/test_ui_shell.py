@@ -16,55 +16,21 @@ def app():
     return instance
 
 
-def test_sidebar_has_clear_active_navigation(
-    app,
-):
+def test_sidebar_has_clear_active_navigation(app):
+    from PyQt6.QtWidgets import QLabel
+
     visited = []
-
-    sidebar = Sidebar(
-        visited.append
-    )
-
-    assert list(
-        sidebar.buttons
-    ) == [
-        "Library",
-        "Systems",
-        "Playlists",
-        "Overlays",
-        "RetroVault Visuals",
-        "Shaders",
-        "RetroArch",
-        "Settings",
-    ]
-
-    assert (
-        sidebar.buttons[
-            "Library"
-        ].isChecked()
-    )
-
-    sidebar.buttons[
-        "Systems"
-    ].click()
-
-    app.processEvents()
-
-    assert visited == [
-        "Systems"
-    ]
-
-    assert (
-        sidebar.buttons[
-            "Systems"
-        ].isChecked()
-    )
-
-    assert not (
-        sidebar.buttons[
-            "Library"
-        ].isChecked()
-    )
+    sidebar = Sidebar(visited.append)
+    assert [label.text() for label in sidebar.findChildren(QLabel)
+            if label.objectName() == 'NavHeading'] == ['MY GAMES', 'GAME VISUALS', 'CONFIGURATION']
+    assert list(sidebar.buttons) == ['Library', 'RetroVault Visuals', 'Settings']
+    assert [button.text() for button in sidebar.buttons.values()] == ['Game Library', 'Media', 'Settings']
+    assert sidebar.buttons['Library'].isChecked()
+    for target in ('RetroVault Visuals', 'Settings', 'Library'):
+        sidebar.buttons[target].click()
+        app.processEvents()
+        assert [key for key, b in sidebar.buttons.items() if b.isChecked()] == [target]
+    assert visited == ['RetroVault Visuals', 'Settings', 'Library']
 
 
 def test_theme_covers_navigation_and_browser_controls(

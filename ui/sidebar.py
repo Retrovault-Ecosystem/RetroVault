@@ -1,7 +1,7 @@
 """Application navigation. Destination IDs stay independent of their display names."""
 
 from PyQt6.QtCore import Qt, QSize, pyqtSignal
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 # Local line drawings use the same 24-unit grid. No icon theme, network or
 # emoji font is needed, including in the standalone desktop installation.
 _SYMBOLS = {
+    "Find": '<circle cx="10" cy="10" r="7"/><path d="m15.5 15.5 5.5 5.5"/>',
     "Library": '<rect x="3" y="3" width="7" height="7" rx="1.5"/>'
                '<rect x="14" y="3" width="7" height="7" rx="1.5"/>'
                '<rect x="3" y="14" width="7" height="7" rx="1.5"/>'
@@ -29,6 +30,17 @@ _SYMBOLS = {
     "Settings": '<circle cx="12" cy="12" r="3"/>'
                 '<path d="M10 3h4l.6 2.3 1.8.9 2.2-.6 2 3.4-1.7 1.7v2.6l1.7 1.7-2 3.4-2.2-.6'
                 '-1.8.9L14 21h-4l-.6-2.3-1.8-.9-2.2.6-2-3.4 1.7-1.7v-2.6L3.4 9l2-3.4 2.2.6 1.8-.9Z"/>',
+    "Themes": '<path d="M12 3a9 9 0 1 0 0 18c2 0 2-2 1-3.5s0-3 2-3h2a5 5 0 0 0 4-5C21 6 17 3 12 3Z"/>'
+              '<circle cx="7" cy="12" r=".8"/><circle cx="10" cy="8" r=".8"/><circle cx="15" cy="8" r=".8"/>',
+    "Bezels": '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M4 9h.4M19.6 15h.4"/>',
+    "Artwork": '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.8"/>'
+               '<path d="m3 17 5-4 3 2 5-5 5 5"/>',
+    "Movies": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>',
+    "Sounds": '<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>',
+    "Creators": '<path d="M12 2l2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6Z"/>',
+    "Details": '<rect x="3" y="4" width="18" height="16" rx="1.6"/><path d="M10 4v16M13 9h5M13 13h4"/>',
+    "Compact": '<path d="M4 6h.2M8 6h12M4 12h.2M8 12h12M4 18h.2M8 18h12"/>',
+    "Help": '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6q-1.5.9-1.5 2.4m0 3h.01"/>',
     "Exit": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7M10 12h11m-5-5 5 5-5 5"/>',
 }
 
@@ -44,6 +56,11 @@ def _drawing(body, size, color):
     return pixmap
 
 
+def setup_marker():
+    return QIcon(_drawing('<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-.3"/>',
+                          18, '#ffca78'))
+
+
 class _NavButton(QPushButton):
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
@@ -53,46 +70,89 @@ class _NavButton(QPushButton):
         super().keyPressEvent(event)
 
 
+# Previous page IDs and accelerators are stable even as the visible grouping changes.
+LIBRARY, MEDIA, SETTINGS = "Library", "RetroVault Visuals", "Settings"
+WORKSPACES = {
+    LIBRARY: ("My Games", "Game Library", "Browse games, systems and playlists"),
+    MEDIA: ("Game Visuals", "Media", "Open media packs, artwork, themes, borders, videos and sounds"),
+    SETTINGS: ("Configuration", "Settings", "Manage settings and browse RetroArch cores"),
+}
+SHORTCUTS = {
+    LIBRARY: "Alt+1", "Systems": "Alt+2", "Playlists": "Alt+3",
+    "Overlays": "Alt+4", MEDIA: "Alt+5", "Shaders": "Alt+6",
+    "RetroArch": "Alt+7", SETTINGS: "Ctrl+,",
+}
+
+
+def nav_icon(symbol, size=18):
+    icon = QIcon()
+    for state, color in ((QIcon.State.Off, "#adc4db"), (QIcon.State.On, "#eaf8ff")):
+        pic = _drawing(_SYMBOLS[symbol], size, color)
+        if not pic.isNull():
+            icon.addPixmap(pic, QIcon.Mode.Normal, state)
+    return icon
+
+
+def nav_button(text, symbol, hint):
+    button = _NavButton(text)
+    button.setObjectName("NavButton")
+    button.setAccessibleName(text)
+    button.setAccessibleDescription(hint)
+    button.setToolTip(hint)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setIcon(nav_icon(symbol, 20))
+    button.setIconSize(QSize(20, 20))
+    return button
+
+
+class Brand(QFrame):
+    """Left end of the shared top bar, aligned to the width of the rail."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('VaultBrand')
+        brand = QHBoxLayout(self)
+        brand.setContentsMargins(12, 0, 12, 0)
+        brand.setSpacing(8)
+        mark = QLabel()
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setPixmap(_drawing(
+            '<path fill="#133a52" d="M12 1.5 22 6v8l-4 5-6 3.5L6 19l-4-5V6Z"/>'
+            '<path d="M8 16V7h6a2.5 2.5 0 0 1 0 5H8m4 0 4 4" stroke="#dcf7ff" stroke-width="2.2"/>',
+            32, "#56d4f3"))
+        brand.addWidget(mark)
+        self.wordmark = QLabel("RetroVault")
+        self.wordmark.setObjectName("VaultWordmark")
+        brand.addWidget(self.wordmark, 1)
+        self.setAccessibleName("RetroVault")
+
+
 class Sidebar(QFrame):
-    """Keep the selected route visible, even when navigation starts in a page."""
+    """Only workspace homes belong here. The full views live in the work area."""
 
     exit_requested = pyqtSignal()
-    PRIMARY_PAGES = ["Library", "Systems", "Playlists", "Overlays",
-                     "RetroVault Visuals", "Shaders", "RetroArch"]
-    FOOTER_PAGES = ["Settings"]
-    _destinations = {
-        "Library": ("Game Library", "Browse, find and play your games"),
-        "Systems": ("Systems", "See consoles and browse their games"),
-        "Playlists": ("Playlists", "Create and edit your game collections"),
-        "Overlays": ("Screen Overlays", "Browse and organize installed RetroArch overlays"),
-        "RetroVault Visuals": ("Media Paks", "Themes, bezels, overlays and movie previews"),
-        "Shaders": ("Shader Filters", "Browse RetroArch shaders and screen effects"),
-        "RetroArch": ("RetroArch Cores", "Explore RetroArch cores and supported systems"),
-        "Settings": ("Settings", "Manage game folders, emulators, controls and preferences"),
-    }
 
     def __init__(self, callback):
         super().__init__()
         self.callback = callback
         self.buttons = {}
         self.setObjectName("Sidebar")
-        self.setFixedWidth(202)
+        self.setFixedWidth(194)
+        self._compact = False
+        self._headings = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 12)
         layout.setSpacing(0)
-        brand = QHBoxLayout()
-        brand.setContentsMargins(17, 20, 12, 16)
-        brand.setSpacing(9)
-        mark = QLabel()
-        mark.setPixmap(_drawing(
-            '<path fill="#133a52" d="M12 1.5 22 6v8l-4 5-6 3.5L6 19l-4-5V6Z"/>'
-            '<path d="M8 16V7h6a2.5 2.5 0 0 1 0 5H8m4 0 4 4" stroke="#dcf7ff" stroke-width="2.2"/>',
-            32, "#56d4f3"))
-        brand.addWidget(mark)
-        name = QLabel("RetroVault")
-        name.setObjectName("VaultWordmark")
-        brand.addWidget(name, 1)
-        layout.addLayout(brand)
+        search = QHBoxLayout()
+        search.setContentsMargins(10, 9, 10, 7)
+        self.quick = nav_button('Quick Find    Ctrl+K', 'Find', 'Search all games from any page · Ctrl+K')
+        self.quick.setObjectName('QuickButton')
+        # Don't send the next typed character to the old edit during a button animation.
+        find = QShortcut(QKeySequence("Ctrl+K"), self)
+        find.setAutoRepeat(False)
+        find.activated.connect(self.quick.click)
+        search.addWidget(self.quick)
+        layout.addLayout(search)
 
         self.button_group = QButtonGroup(self)
         self.button_group.setExclusive(True)
@@ -103,57 +163,59 @@ class Sidebar(QFrame):
         self.navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         menu = QWidget()
         menu.setObjectName("NavigationItems")
-        links = QVBoxLayout(menu)
+        self.links = links = QVBoxLayout(menu)
         links.setContentsMargins(10, 0, 10, 8)
         links.setSpacing(4)
-
-        for heading, pages in (
-            ("My games", self.PRIMARY_PAGES[:3]),
-            ("Game display", self.PRIMARY_PAGES[3:6]),
-            ("Setup", self.PRIMARY_PAGES[6:] + self.FOOTER_PAGES),
-        ):
+        for page, (heading, title, hint) in WORKSPACES.items():
             label = QLabel(heading.upper())
             label.setObjectName("NavHeading")
+            self._headings.append(label)
             links.addWidget(label)
-            for page in pages:
-                title, hint = self._destinations[page]
-                button = self._button(title, page, hint)
-                button.setCheckable(True)
-                button.clicked.connect(lambda checked=False, p=page: self._page_clicked(p))
-                self.button_group.addButton(button)
-                self.buttons[page] = button
-                key = "Ctrl+," if page == "Settings" else f"Alt+{len(self.buttons)}"
-                button.setShortcut(key)
-                button.setToolTip(button.toolTip() + "  ·  " + key)
-                links.addWidget(button)
+            button = nav_button(title, page, hint)
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked=False, p=page: self._page_clicked(p))
+            self.button_group.addButton(button)
+            self.buttons[page] = button
+            label.setBuddy(button)
+            self._describe(page, button)
+            links.addWidget(button)
         links.addStretch(1)
         self.navigation.setWidget(menu)
         layout.addWidget(self.navigation, 1)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(10, 10, 10, 0)
-        self.exit_button = self._button("Exit The Vault", "Exit", "Close RetroVault")
+        self.exit_button = nav_button("Exit RetroVault", "Exit", "Close RetroVault")
         self.exit_button.setObjectName("ExitVault")
         self.exit_button.clicked.connect(self.exit_requested.emit)
         footer.addWidget(self.exit_button)
         layout.addLayout(footer)
-        self.set_active_page("Library")
+        self.set_active_page(LIBRARY)
 
-    def _button(self, text, symbol, hint):
-        button = _NavButton(text)
-        button.setObjectName("NavButton")
-        button.setAccessibleName(text)
-        button.setAccessibleDescription(hint)
-        button.setToolTip(hint)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        icon = QIcon()
-        for state, color in ((QIcon.State.Off, "#9db8d1"), (QIcon.State.On, "#7fe6ff")):
-            pic = _drawing(_SYMBOLS[symbol], 20, color)
-            if not pic.isNull():
-                icon.addPixmap(pic, QIcon.Mode.Normal, state)
-        button.setIcon(icon)
-        button.setIconSize(QSize(20, 20))
-        return button
+    def _describe(self, page, button):
+        heading, title, hint = WORKSPACES[page]
+        button.setText("" if self._compact else title)
+        button.setShortcut(SHORTCUTS[page])
+        button.setToolTip(f"{heading}  /  {title}  ·  {SHORTCUTS[page]}\n{hint}")
+
+    def adapt(self, compact):
+        if self._compact == compact:
+            return
+        self._compact = compact
+        self.setFixedWidth(68 if compact else 194)
+        self.links.setSpacing(7 if compact else 4)
+        inset = 9 if compact else 10
+        self.links.setContentsMargins(inset, 9 if compact else 0, inset, 8)
+        for label in self._headings:
+            label.setVisible(not compact)
+        for page, button in self.buttons.items():
+            self._describe(page, button)
+        for button in (self.quick, self.exit_button):
+            button.setText('' if compact else button.accessibleName())
+        self.setProperty('narrow', compact)
+        for button in (self.quick, *self.buttons.values(), self.exit_button):
+            button.style().unpolish(button)
+            button.style().polish(button)
 
     def _page_clicked(self, page):
         self.set_active_page(page)

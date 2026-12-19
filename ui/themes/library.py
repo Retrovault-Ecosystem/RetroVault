@@ -338,6 +338,11 @@ QFrame#LibraryEditionRow:hover {
     background: #112131;
 }
 
+QFrame#LibraryEditionRow[chosen="true"] {
+    background: #132f42;
+    border: 1px solid #55c7e8;
+}
+
 QRadioButton#LibraryEditionChoice {
     color: #f4f8ff;
     font-size: 13px;
@@ -346,13 +351,21 @@ QRadioButton#LibraryEditionChoice {
 }
 
 QRadioButton#LibraryEditionChoice::indicator {
-    width: 16px;
-    height: 16px;
+    width: 12px;
+    height: 12px;
+    border-radius: 8px;
+    border: 2px solid #8fa7c4;
+    background: #0b1119;
+}
+
+QRadioButton#LibraryEditionChoice::indicator:checked {
+    border: 2px solid #8ce1f6;
+    background: #55c7e8;
 }
 
 QLabel#LibraryEditionDetail {
-    color: #7189a5;
-    font-size: 11px;
+    color: #a7bfd7;
+    font-size: 12px;
     padding-left: 25px;
 }
 
@@ -870,6 +883,12 @@ def library_stylesheet():
         }
         QLabel#PlayingHint, QLabel#EmptyHint { color: #a2bad2; font-size: 13px; }
         QLabel#EmptyHeading { font-size: 22px; font-weight: 700; }
+        QWidget#LibraryToolbar QPushButton#AddGames:enabled {
+            background: #143956; color: #c2eeff; border: 1px solid #3282ab;
+        }
+        QWidget#LibraryToolbar QPushButton#AddGames:enabled:hover {
+            background: #1b4e73; border-color: #55c7e8;
+        }
         QFrame#PlayBar QPushButton {
             min-height: 36px; padding: 1px 12px;
         }

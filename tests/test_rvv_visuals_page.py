@@ -608,18 +608,11 @@ def test_page_title_distinguishes_curated_native_collection(
         )
     )
 
-    assert page.title_label.text() == (
-        "RetroVault Visuals"
-    )
-
-    assert page.collection_label.text() == (
-        "RetroVault Collection"
-    )
-
-    assert (
-        "Curated visual presentations"
-        in page.subtitle_label.text()
-    )
+    assert page.heading.text() == "Media"
+    assert page.shelf is page.packs.currentWidget()
+    assert page.title_label.text() == "Included media"
+    assert page.collection_label.text() == "From RetroVault"
+    assert "already on your computer" in page.subtitle_label.text()
 
 
 def _assignment_game(

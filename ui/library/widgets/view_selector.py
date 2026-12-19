@@ -126,7 +126,25 @@ class ViewSelector(QWidget):
         super().showEvent(event)
         self._size_labels()
 
+    def fit_workspace(self, icons_only):
+        """Use stable local drawings for the integrated switcher, including at small widths."""
+        if getattr(self, '_icons_only', None) == icons_only:
+            return
+        from ui.sidebar import nav_icon
+        self._icons_only = icons_only
+        for n, (button, title, icon) in enumerate((
+                (self.gallery, 'Gallery', 'Library'),
+                (self.details, 'Details', 'Details'),
+                (self.compact, 'Compact', 'Compact')), 1):
+            button.setAccessibleName(title)
+            button.setToolTip(f'{title} view  ·  Ctrl+{n}')
+            button.setMinimumWidth(0)
+            button.setIcon(nav_icon(icon))
+            button.setText('' if icons_only else title)
+
     def _size_labels(self):
+        if hasattr(self, '_icons_only'):
+            return
         # Styles can change the final font on parenting, including at startup.
         for button in (self.gallery, self.details, self.compact):
             button.ensurePolished()
@@ -135,6 +153,8 @@ class ViewSelector(QWidget):
             button.setMinimumWidth(widest + 24)
 
     def _refresh_labels(self):
+        if hasattr(self, '_icons_only'):
+            return
 
         self.gallery.setText(
             (

@@ -153,6 +153,8 @@ class GameLaunchController:
         )
 
         launch_game.local_file_id = str(variant.get("local_file_id", "") or "")
+        if "rvdb_game_id" in variant:
+            launch_game.rvdb_game_id = variant["rvdb_game_id"]
 
         variant_name = str(
             variant.get(

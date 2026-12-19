@@ -2,6 +2,7 @@ from config.library_preferences import LibraryPreferences, CHOICES
 from services.settings.service import SettingsService
 from services.emulators.models import NES, SNES, STANDALONE_NOTICE
 from services.libretro_runtime.core_profiles import core_profile_for
+from services.emulators.play_setup import availability_message
 
 from pathlib import Path
 
@@ -217,6 +218,7 @@ class SettingsPage(QWidget):
     library_preferences_applied = pyqtSignal(object)
     library_sources_changed = pyqtSignal()
     managed_backend_changed = pyqtSignal()
+    play_setup_changed = pyqtSignal()
 
 
     artwork_directory_saved = pyqtSignal(str)
@@ -366,6 +368,7 @@ class SettingsPage(QWidget):
         runtime_group = QGroupBox(
             "RetroArch Runtime"
         )
+        self.runtime_group = runtime_group
         runtime_group.setObjectName(
             "SettingsRuntimeGroup"
         )
@@ -373,6 +376,14 @@ class SettingsPage(QWidget):
         runtime_layout = QVBoxLayout(
             runtime_group
         )
+
+        runtime_hint = QLabel(
+            'RetroArch needs a small plug-in called a core for each system you play. '
+            'If you already have the cores, choose their folder below. '
+            'Managed Libretro uses its own cores.'
+        )
+        runtime_hint.setWordWrap(True)
+        runtime_layout.addWidget(runtime_hint)
 
         self.retroarch_status = ReadyCheckButton(
             self.STATUS_CHECK_TEXT
@@ -564,6 +575,7 @@ class SettingsPage(QWidget):
         library_group = QGroupBox(
             "Library"
         )
+        self.library_group = library_group
         library_group.setObjectName(
             "SettingsLibraryGroup"
         )
@@ -770,6 +782,12 @@ class SettingsPage(QWidget):
         )
 
         self.artwork_directory_edit = QLineEdit()
+        cover_hint = QLabel(
+            "Cover art  ·  Choose a local folder. Match the game filename with a PNG, JPG or WebP picture. "
+            "Keep different systems in separate subfolders when names overlap.")
+        cover_hint.setWordWrap(True)
+        cover_hint.setObjectName("SettingsNote")
+        library_layout.addWidget(cover_hint)
 
         self.artwork_directory_edit.setPlaceholderText(
             "Artwork directory"
@@ -811,6 +829,10 @@ class SettingsPage(QWidget):
             )
         )
 
+        self.artwork_options_button = QPushButton('Library artwork and downloads…')
+        self.artwork_options_button.setToolTip('Choose card images, picture sources and optional automatic updates.')
+        self.artwork_options_button.hide()
+        library_layout.addWidget(self.artwork_options_button)
         layout.addWidget(
             library_group
         )
@@ -977,6 +999,7 @@ class SettingsPage(QWidget):
         )
 
         standalone_group = QGroupBox('SNES backend when Managed Libretro is off')
+        self.standalone_group = standalone_group
         standalone_group.setObjectName("SettingsRuntimeGroup")
         standalone_layout = QFormLayout(standalone_group)
         self.snes_backend = QComboBox()
@@ -1016,7 +1039,7 @@ class SettingsPage(QWidget):
             self.settings_content
         )
 
-        header = QFrame()
+        self.settings_header = header = QFrame()
         header.setObjectName("SettingsHeader")
         toolbar = QHBoxLayout(header)
         toolbar.setContentsMargins(23, 17, 23, 12)
@@ -1039,7 +1062,7 @@ class SettingsPage(QWidget):
                 self._sections[self.section_picker.count()] = group
                 self.section_picker.addItem(group.title())
         self.section_picker.activated.connect(self.jump_to_section)
-        self.appearance_button = QPushButton("Media Paks")
+        self.appearance_button = QPushButton("Media")
         self.appearance_button.setToolTip("Choose a theme, browse bezels and overlays, or link movie previews.")
         self.appearance_button.hide()
         toolbar.addWidget(self.section_picker)
@@ -1068,6 +1091,8 @@ class SettingsPage(QWidget):
 
     def _build_managed_settings(self):
         group = QGroupBox('Managed Libretro')
+        self.managed_group = group
+        self.managed_checks = {}
         group.setObjectName('SettingsLibraryGroup')
         group.setStyleSheet("""
             QCheckBox, QLabel { background: transparent; }
@@ -1081,9 +1106,9 @@ class SettingsPage(QWidget):
         """)
         layout = QVBoxLayout(group)
         note = QLabel(
-            'Choose direct play for NES or SNES in Library and Playlists. Use loose games or 7z archives. '
-            'Managed saves are shared with the Desktop Trial and kept separate from RetroArch. '
-            'Uncheck a console and save to return to RetroArch or your saved SNES backend.'
+            'Want to play NES or SNES without RetroArch? Check a console below and save. '
+            'Use individual game files or 7z archives. Saves are shared with the Desktop Trial. '
+            'Your RetroArch saves stay separate. Uncheck a console and save to use your previous player.'
         )
         note.setObjectName('SettingsNote')
         note.setWordWrap(True)
@@ -1161,16 +1186,21 @@ class SettingsPage(QWidget):
                         offered = self._can_request_core(platform) is True
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
                 ready, detail = False, str(exc)
+            self.managed_checks[platform] = ready, detail
             if ready:
                 available.add(platform)
             status = 'Available' if ready else 'Unavailable'
-            self.direct_availability[platform].setText(f'{status} · {detail}' if detail else status)
-            checkbox.setAccessibleDescription(detail)
+            message = availability_message(detail)
+            label = self.direct_availability[platform]
+            label.setText(f'{status} · {message}' if message else status)
+            label.setToolTip(detail if detail != message else '')
+            checkbox.setAccessibleDescription(message)
             # A disconnected manager must never prevent the user from opting out.
             checkbox.setEnabled(ready or checkbox.isChecked())
             download = self.core_download_buttons[platform]
             download.setVisible(offered)
             download.setEnabled(offered)
+        self.play_setup_changed.emit()
         return available
 
     def _download_managed_core(self, platform):
@@ -2495,6 +2525,7 @@ class SettingsPage(QWidget):
         self.artwork_directory_saved.emit(str(self.config.get('paths', {}).get('artwork', {}).get('directory', '') or ''))
         self.overlay_directory_saved.emit(str(self.config.get('paths', {}).get('overlays', {}).get('directory', '') or ''))
         self.save_status.setText(result.message)
+        self.play_setup_changed.emit()
         if result.sources_changed:
             self.library_sources_changed.emit()
 

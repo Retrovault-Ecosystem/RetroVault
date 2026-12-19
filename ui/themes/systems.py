@@ -61,9 +61,10 @@ def systems_stylesheet():
     }
 
     QListWidget#SystemsList::item {
-        min-height: 34px;
-        padding: 5px 9px;
-        margin: 2px;
+        min-height: 26px;
+        padding: 1px 8px;
+        margin: 1px;
+        font-size: 14px;
         border-radius: 6px;
     }
 
@@ -78,6 +79,20 @@ def systems_stylesheet():
         border: 1px solid #3ca6dc;
     }
 
+    QPushButton#SystemShortcut {
+        color: #dcefff;
+        background: #142940;
+        text-align: left;
+        border: 1px solid #2b435e;
+        border-radius: 7px;
+        padding: 8px 12px;
+        min-height: 19px;
+    }
+    QPushButton#SystemShortcut:hover, QPushButton#SystemShortcut:focus {
+        background: #1b405d;
+        border-color: #56c5e4;
+    }
+    QWidget#SystemContent { background: transparent; }
     QFrame#SystemsDetailsPanel {
         background: #101b29;
         border: 1px solid #22384f;
@@ -102,7 +117,7 @@ def systems_stylesheet():
     }
 
     QLabel#SystemsFieldLabel {
-        color: #758da8;
+        color: #9bafc5;
         font-size: 13px;
         font-weight: 600;
     }

@@ -19,7 +19,130 @@ from services.library.presentation_studio import (
 )
 
 
-class PresentationStudio(QWidget):
+class TVAdjustments:
+    """Shared, bounded controls for the approved RetroVault TV filters."""
+
+    def _build_tuning_ui(self, root, *, scope=None):
+        self.tuning_panel = QWidget()
+        layout = QGridLayout(self.tuning_panel)
+        heading = QLabel("Built-in TV filter  ·  Changes apply next time you play")
+        heading.setWordWrap(True)
+        layout.addWidget(heading, 0, 0, 1, 3)
+        self.tuning_scope = QComboBox(self.tuning_panel)
+        self.tuning_scope.setAccessibleName('Where to apply TV settings')
+        self.tuning_scope.addItem("This game", "games")
+        self.tuning_scope.addItem("This system", "systems")
+        self.tuning_control = QComboBox()
+        self.tuning_mode = QComboBox()
+        self.tuning_control.setAccessibleName('TV picture setting')
+        self.tuning_mode.setAccessibleName('How to set this value')
+        for label, value in (("Use default", "inherit"), ("Built-in look", "approved"), ("Set a value", "custom")):
+            self.tuning_mode.addItem(label, value)
+        self.tuning_value = QDoubleSpinBox()
+        self.tuning_value.setAccessibleName('Custom TV setting')
+        self.tuning_value.setDecimals(2)
+        self.tuning_value.setSingleStep(0.05)
+        self.tuning_apply = QPushButton("Save adjustment")
+        self.tuning_reset = QPushButton("Restore TV look")
+        self.tuning_reset.setToolTip("Use the built-in picture settings for this entire selection. "
+                                     "Other media choices stay as they are.")
+        self.tuning_status = QLabel()
+        self.tuning_status.setWordWrap(True)
+        if scope is None:
+            for col, widget in enumerate((self.tuning_scope, self.tuning_control, self.tuning_mode)):
+                layout.addWidget(widget, 1, col)
+            self.tuning_scope.currentIndexChanged.connect(self._scope_text)
+        else:
+            self.tuning_scope.setCurrentIndex(self.tuning_scope.findData(scope))
+            self.tuning_scope.hide()
+            layout.addWidget(self.tuning_control, 1, 0, 1, 2)
+            layout.addWidget(self.tuning_mode, 1, 2)
+        self._scope_text()
+        layout.addWidget(self.tuning_value, 2, 0)
+        layout.addWidget(self.tuning_apply, 2, 1)
+        layout.addWidget(self.tuning_reset, 2, 2)
+        layout.addWidget(self.tuning_status, 3, 0, 1, 3)
+        root.addWidget(self.tuning_panel)
+        self.tuning_control.currentIndexChanged.connect(self._load_tuning_control)
+        self.tuning_scope.currentIndexChanged.connect(self._load_tuning_control)
+        self.tuning_mode.currentIndexChanged.connect(
+            lambda: self.tuning_value.setEnabled(self.tuning_mode.currentData() == 'custom'))
+        self.tuning_apply.clicked.connect(self._save_tuning)
+        self.tuning_reset.clicked.connect(self._reset_tuning)
+        self.tuning_panel.setVisible(False)
+
+    def _scope_text(self):
+        self.tuning_mode.setItemText(0, 'Follow system' if self.tuning_scope.currentData() == 'games'
+                                     else 'Use default')
+
+    def _tuning_available(self):
+        decision = getattr(self.current_state, 'launch_decision', None)
+        return bool(self.current_game and decision and decision.available and decision.package)
+
+    def _refresh_tuning(self):
+        enabled = self._tuning_available()
+        self.tuning_panel.setVisible(enabled)
+        if not enabled:
+            return
+        try:
+            state = self.service.visual_tuning_state(self.current_game)
+            previous = self.tuning_control.currentData()
+            self.tuning_control.blockSignals(True)
+            self.tuning_control.clear()
+            for control in state['controls']:
+                self.tuning_control.addItem(control.label, control.key)
+            index = self.tuning_control.findData(previous)
+            self.tuning_control.setCurrentIndex(max(0, index))
+            self.tuning_control.blockSignals(False)
+            self._load_tuning_control()
+        except (OSError, ValueError) as exc:
+            self.tuning_panel.setEnabled(False)
+            self.tuning_status.setText(str(exc))
+
+    def _load_tuning_control(self):
+        if self.current_game is None or self.tuning_control.currentData() is None:
+            return
+        try:
+            state = self.service.visual_tuning_state(self.current_game)
+            key = self.tuning_control.currentData()
+            control = next(c for c in state['controls'] if c.key == key)
+            values = state[self.tuning_scope.currentData()]
+            mode = 'inherit' if key not in values else 'approved' if values[key] is None else 'custom'
+            self.tuning_mode.setCurrentIndex(self.tuning_mode.findData(mode))
+            self.tuning_value.setRange(control.minimum, control.maximum)
+            self.tuning_value.setValue(values.get(key) if mode == 'custom' else control.suggested)
+            self.tuning_value.setEnabled(mode == 'custom')
+            value = state['effective'].get(key)
+            source = 'game' if key in state['games'] else 'system' if key in state['systems'] else 'built-in'
+            look = 'built-in look' if value is None else str(value)
+            self.tuning_status.setText(f"{control.label}  ·  {look} ({source})")
+            self.tuning_panel.setEnabled(True)
+        except (OSError, ValueError, StopIteration) as exc:
+            self.tuning_status.setText(str(exc))
+
+    def _check_tuning(self):
+        if not self._tuning_available():
+            raise ValueError('This game does not use a supported TV filter.')
+
+    def _save_tuning(self):
+        try:
+            self._check_tuning()
+            self.service.set_visual_adjustment(self.current_game, self.tuning_scope.currentData(),
+                self.tuning_control.currentData(), self.tuning_mode.currentData(), self.tuning_value.value())
+            self.refresh()
+        except (OSError, ValueError) as exc:
+            self.tuning_status.setText(f"Adjustment not saved: {exc}")
+
+    def _reset_tuning(self):
+        try:
+            self._check_tuning()
+            self.service.restore_approved_visuals(self.current_game, self.tuning_scope.currentData())
+            self.refresh()
+        except (OSError, ValueError) as exc:
+            self.tuning_status.setText(f"Reset not saved: {exc}")
+
+
+class PresentationStudio(QWidget, TVAdjustments):
     """
     Compact Library-native view of the effective RVV presentation.
 
@@ -393,96 +516,6 @@ class PresentationStudio(QWidget):
         )
 
         self._build_tuning_ui(root)
-
-    def _build_tuning_ui(self, root):
-        self.tuning_panel = QWidget()
-        layout = QGridLayout(self.tuning_panel)
-        layout.addWidget(QLabel("CRT adjustments · apply on next launch"), 0, 0, 1, 3)
-        self.tuning_scope = QComboBox()
-        self.tuning_scope.addItem("This game", "games")
-        self.tuning_scope.addItem("This platform", "systems")
-        self.tuning_control = QComboBox()
-        self.tuning_mode = QComboBox()
-        for label, value in (("Inherit", "inherit"), ("Approved appearance", "approved"), ("Custom", "custom")):
-            self.tuning_mode.addItem(label, value)
-        self.tuning_value = QDoubleSpinBox()
-        self.tuning_value.setDecimals(2)
-        self.tuning_value.setSingleStep(0.05)
-        self.tuning_apply = QPushButton("Save adjustment")
-        self.tuning_reset = QPushButton("Restore approved appearance")
-        self.tuning_status = QLabel()
-        self.tuning_status.setWordWrap(True)
-        for col, widget in enumerate((self.tuning_scope, self.tuning_control, self.tuning_mode)):
-            layout.addWidget(widget, 1, col)
-        layout.addWidget(self.tuning_value, 2, 0)
-        layout.addWidget(self.tuning_apply, 2, 1)
-        layout.addWidget(self.tuning_reset, 2, 2)
-        layout.addWidget(self.tuning_status, 3, 0, 1, 3)
-        root.addWidget(self.tuning_panel)
-        self.tuning_control.currentIndexChanged.connect(self._load_tuning_control)
-        self.tuning_scope.currentIndexChanged.connect(self._load_tuning_control)
-        self.tuning_mode.currentIndexChanged.connect(
-            lambda: self.tuning_value.setEnabled(self.tuning_mode.currentData() == 'custom'))
-        self.tuning_apply.clicked.connect(self._save_tuning)
-        self.tuning_reset.clicked.connect(self._reset_tuning)
-        self.tuning_panel.setVisible(False)
-
-    def _refresh_tuning(self):
-        decision = getattr(self.current_state, 'launch_decision', None)
-        enabled = bool(self.current_game and decision and decision.available and decision.package)
-        self.tuning_panel.setVisible(enabled)
-        if not enabled:
-            return
-        try:
-            state = self.service.visual_tuning_state(self.current_game)
-            previous = self.tuning_control.currentData()
-            self.tuning_control.blockSignals(True)
-            self.tuning_control.clear()
-            for control in state['controls']:
-                self.tuning_control.addItem(control.label, control.key)
-            index = self.tuning_control.findData(previous)
-            self.tuning_control.setCurrentIndex(max(0, index))
-            self.tuning_control.blockSignals(False)
-            self._load_tuning_control()
-        except (OSError, ValueError) as exc:
-            self.tuning_panel.setEnabled(False)
-            self.tuning_status.setText(str(exc))
-
-    def _load_tuning_control(self):
-        if self.current_game is None or self.tuning_control.currentData() is None:
-            return
-        try:
-            state = self.service.visual_tuning_state(self.current_game)
-            key = self.tuning_control.currentData()
-            control = next(c for c in state['controls'] if c.key == key)
-            values = state[self.tuning_scope.currentData()]
-            mode = 'inherit' if key not in values else 'approved' if values[key] is None else 'custom'
-            self.tuning_mode.setCurrentIndex(self.tuning_mode.findData(mode))
-            self.tuning_value.setRange(control.minimum, control.maximum)
-            self.tuning_value.setValue(values.get(key) if mode == 'custom' else control.suggested)
-            self.tuning_value.setEnabled(mode == 'custom')
-            value = state['effective'].get(key)
-            source = 'game' if key in state['games'] else 'platform' if key in state['systems'] else 'package'
-            self.tuning_status.setText(f"Effective {control.label.lower()}: " +
-                ('approved appearance' if value is None else str(value)) + f" ({source}).")
-            self.tuning_panel.setEnabled(True)
-        except (OSError, ValueError, StopIteration) as exc:
-            self.tuning_status.setText(str(exc))
-
-    def _save_tuning(self):
-        try:
-            self.service.set_visual_adjustment(self.current_game, self.tuning_scope.currentData(),
-                self.tuning_control.currentData(), self.tuning_mode.currentData(), self.tuning_value.value())
-            self.refresh()
-        except (OSError, ValueError) as exc:
-            self.tuning_status.setText(f"Adjustment not saved: {exc}")
-
-    def _reset_tuning(self):
-        try:
-            self.service.restore_approved_visuals(self.current_game, self.tuning_scope.currentData())
-            self.refresh()
-        except (OSError, ValueError) as exc:
-            self.tuning_status.setText(f"Reset not saved: {exc}")
 
     @staticmethod
     def _display_asset(value):

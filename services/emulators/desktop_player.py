@@ -104,6 +104,8 @@ class DesktopPlayer(QWidget):
         self._pad_text = 'F2  Connect gamepad'
         self._picture = self._image = None
         self._decoration = None
+        self.start_fullscreen = False
+        self._hide_decoration = False
         self._aspect = 4 / 3
         self._sink = self._device = None
         self._output_id = None
@@ -128,7 +130,10 @@ class DesktopPlayer(QWidget):
         self._opened = True
         self._pump()
         self._timer.start(8)
-        self.show()
+        if self.start_fullscreen:
+            self.showFullScreen()
+        else:
+            self.show()
         self.setFocus()
 
     def _release_output(self):
@@ -300,7 +305,7 @@ class DesktopPlayer(QWidget):
             width, height = self.width(), self.height() - bar
             if self._image is not None:
                 screen = QRect(0, 0, width, height)
-                if self._decoration is not None and width > 0 and height > 0:
+                if self._decoration is not None and not self._hide_decoration and width > 0 and height > 0:
                     screen = self._decoration.paint(painter, screen)
                 w = max(1, min(screen.width(), round(screen.height() * self._aspect)))
                 h = max(1, min(screen.height(), round(screen.width() / self._aspect)))
@@ -326,12 +331,13 @@ class DesktopPlayer(QWidget):
                 painter.fillRect(self.rect(), QColor(12, 22, 33, 225))
                 help_area = self.rect().adjusted(0, metrics.height() + 34 if self.state_notice else 0, 0, 0)
                 gap = '\n\n' if help_area.height() >= metrics.lineSpacing() * 12 else '\n'
+                frame_key = 'F10   Show / hide frame\n' if self._decoration is not None else ''
                 painter.drawText(help_area, center,
                                  'Arrows   Move       Enter   Start\nShift   Select       Q   L       W   R\n'
                                  'Z   B       X   A       A   Y       S   X\n'
                                  f'{self._pad_text}{gap}Save states   ·   Slot {self.state_slot}\n'
                                  f'F5   Save       F8   Load\nF6   Previous slot       F7   Next slot{gap}'
-                                 'F11   Full screen       Esc   Exit game\nF1   Hide controls')
+                                 f'{frame_key}F11   Full screen       Esc   Exit game\nF1   Hide controls')
             if self.state_notice:
                 text = metrics.elidedText(self.state_notice, Qt.TextElideMode.ElideRight, width - 56)
                 size = metrics.horizontalAdvance(text) + 32
@@ -412,6 +418,9 @@ class DesktopPlayer(QWidget):
                 self.update()
             else:
                 self.confirm_exit('escape')
+        elif key == Qt.Key.Key_F10 and self._decoration is not None:
+            self._hide_decoration = not self._hide_decoration
+            self.update()
         elif key == Qt.Key.Key_F11:
             self.showNormal() if self.isFullScreen() else self.showFullScreen()
         elif key == Qt.Key.Key_F1:

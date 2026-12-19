@@ -5,6 +5,7 @@ read-only mount inside that service. Only the desktop process touches Qt and
 the edition's durable save store. No connection to an external listener.
 """
 from dataclasses import asdict
+from functools import partial
 from hashlib import sha256
 import math
 import os
@@ -13,6 +14,7 @@ from threading import Event, Lock, Thread
 from time import monotonic_ns
 
 from config.paths import data_home
+from services.libretro_runtime.core_selection import DirectCoreCandidate
 from services.libretro_runtime.desktop_catalog import entry, template_for, verified_core
 from services.libretro_runtime.desktop_link import Cartridge, CoreStatus
 from services.libretro_runtime.desktop_sandbox import Sandbox, environment
@@ -389,7 +391,8 @@ class _Authority:
                                          platform=platform, content=template.request.content_sha256,
                                          core=template.request.core_sha256))
             lease.acquire(candidate, box.ticket, deadline_ns)
-            return _Run(box, folder, lease, self.player_factory, self.on_stop)
+            player = partial(self.player_factory, edition=candidate.local_file_id)
+            return _Run(box, folder, lease, player, self.on_stop)
         except Exception as error:
             try:
                 if box.proc is not None:
@@ -409,6 +412,8 @@ class TrialRuntime(ManagedLibraryRuntime):
 
     def __init__(self):
         self._desktop_frames = {}
+        self._fullscreen = set()
+        self._display_provider = self._prepared_display = None
         self.root = data_home()/'retrovault/libretro'
         super().__init__(_Authority(self.root, self._request_end, self._create_player),
                          save_store=DirectSaveStore(self.root/'saves'))
@@ -420,7 +425,35 @@ class TrialRuntime(ManagedLibraryRuntime):
         else:
             self._desktop_frames[platform] = frame
 
-    def _create_player(self, *, title, on_stop):
+    def set_desktop_fullscreen(self, platform, enabled):
+        """An app-side preference for future windows, never a worker request."""
+        if enabled is True:
+            self._fullscreen.add(platform)
+        else:
+            self._fullscreen.discard(platform)
+
+    def set_desktop_display_provider(self, provider):
+        self._display_provider = provider
+
+    def launch(self, candidate):
+        # Prepare optional local artwork before the managed startup clock begins.
+        # Never send display settings or paths to the sandbox or the save store.
+        if self._display_provider is None or type(candidate) is not DirectCoreCandidate:
+            return super().launch(candidate)
+        with self._lock:
+            key = candidate.platform_id, candidate.local_file_id
+            defaults = self._desktop_frames.get(key[0]), key[0] in self._fullscreen
+            try:
+                display = self._display_provider(*key, *defaults)
+            except (OSError, ValueError, RuntimeError):
+                display = defaults
+            self._prepared_display = key, display
+            try:
+                return super().launch(candidate)
+            finally:
+                self._prepared_display = None
+
+    def _create_player(self, *, title, on_stop, edition=None):
         from .desktop_player import DesktopPlayer
 
         # Bind the window to its original run, even if a later game uses the same slot.
@@ -439,7 +472,12 @@ class TrialRuntime(ManagedLibraryRuntime):
 
         player = DesktopPlayer(title=title, on_stop=on_stop, on_state=on_state)
         if owner is not None:
-            decoration = self._desktop_frames.get(owner.plan.request.platform_id)
+            platform = owner.plan.request.platform_id
+            decoration = self._desktop_frames.get(platform)
+            fullscreen = platform in self._fullscreen
+            if self._prepared_display and self._prepared_display[0] == (platform, edition):
+                decoration, fullscreen = self._prepared_display[1]
+            player.start_fullscreen = fullscreen is True
             if decoration is not None:
                 player.set_desktop_frame(decoration)
         return player

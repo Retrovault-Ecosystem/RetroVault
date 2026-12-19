@@ -1,7 +1,9 @@
 from controllers.game_launch_controller import GameLaunchController
-from services.media_paks import CONSOLES, find_movie, movie_folder
+from services.media_paks import CLASSIC, MOVIE_SYSTEMS, display_editions, find_movie, movie_folder
+from ui.widgets.play_setup import SetupNotice
+from services.emulators.play_setup import availability_message
 from ui.widgets.media_preview import MoviePreview
-from ui.library.widgets.game_card import CoverLabel, short_system
+from ui.library.widgets.game_card import CoverLabel, CoverPreview, short_system
 from services.emulators.models import DIRECT, RETROARCH, SNES9X, STANDALONE_NOTICE, selected_backend
 from services.libretro_runtime.core_profiles import core_profile_for
 from services.presentation.hardware_state import HardwareRuntimeState
@@ -19,7 +21,7 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
-from PyQt6.QtGui import QPixmap, QPainter
+from PyQt6.QtGui import QPainter
 
 from PyQt6.QtCore import Qt, pyqtSignal
 
@@ -81,8 +83,12 @@ class _PlayBar(QFrame):
         self.details = details
         self.filtered = False
         self._running = False
-        row = QHBoxLayout(self)
-        row.setContentsMargins(15, 11, 12, 11)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(15, 11, 12, 11)
+        self.notice = SetupNotice()
+        column.addWidget(self.notice)
+        row = QHBoxLayout()
+        column.addLayout(row)
         row.setSpacing(8)
         labels = QVBoxLayout()
         labels.setSpacing(3)
@@ -91,6 +97,12 @@ class _PlayBar(QFrame):
         labels.addWidget(self.title)
         labels.addWidget(self.hint)
         row.addLayout(labels, 1)
+        self.media = QPushButton('Media…')
+        self.media.setObjectName('GameMediaAction')
+        self.media.setAccessibleName('Media Studio')
+        self.media.setToolTip('Change this game’s covers, video, frame and other media in Media Studio.')
+        self.media.clicked.connect(self._open_studio)
+        row.addWidget(self.media)
         self.info = QPushButton("Game info")
         self.info.setObjectName("GameInfoAction")
         self.info.setToolTip("Show artwork, movie, description, favorites and game settings.")
@@ -103,6 +115,11 @@ class _PlayBar(QFrame):
         details.setMaximumWidth(410)
         details.hide()
         self.sync()
+
+    def _open_studio(self):
+        studio = getattr(self.details, 'studio', None)
+        if studio and not self._running and not self.filtered and self.details.current_game is not None:
+            studio.open(self.details.current_game)
 
     def _show_info(self, visible):
         self.info.setText("Close info" if visible else "Game info")
@@ -120,6 +137,7 @@ class _PlayBar(QFrame):
         details = self.details
         game = details.current_game
         active = game is not None and not self.filtered
+        self.notice.setVisible(active and not self._running and self.notice.issue is not None)
         self.info.setEnabled(active)
         if not active:
             self.info.setChecked(False)
@@ -127,6 +145,7 @@ class _PlayBar(QFrame):
         details.stop_button.setVisible(self._running)
         details.save_button.setVisible(active and (not self._running or details.save_button.isEnabled()))
         self.info.setVisible(active)
+        self.media.setVisible(active and not self._running and getattr(details, 'studio', None) is not None)
         if not active:
             if self._running:
                 self.title.display("Game in progress")
@@ -136,7 +155,7 @@ class _PlayBar(QFrame):
                 self.hint.display("Your previous selection is outside the current filters.")
             else:
                 self.title.display("Choose a game")
-                self.hint.display("Select a title to play or open Game info.")
+                self.hint.display("Select a game, then click Play. Game info shows its cover and options.")
             return
         self.title.display(str(game.name))
         backend = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch', SNES9X: 'Snes9x'}.get(
@@ -151,6 +170,8 @@ class _PlayBar(QFrame):
 class GameDetails(QWidget):
     selection_changed = pyqtSignal(object)
     movies_requested = pyqtSignal(object)
+    display_requested = pyqtSignal(object)
+    artwork_requested = pyqtSignal()
     play_bar = None
 
     def create_play_bar(self):
@@ -168,8 +189,19 @@ class GameDetails(QWidget):
             self.expand_profile.setToolTip('Show game information, the emulator and the original RVDB details.')
             self.expand_profile.toggled.connect(self._show_profile)
             self._show_profile(False)
-            for i, control in enumerate((self.summary, self.favorite_button, self.collection_button,
-                                         self.movie_options, self.expand_profile), start=1):
+            self.display_button = QPushButton('Full screen and bezels…')
+            self.display_button.clicked.connect(self._open_display)
+            self.display_button.hide()
+            self.art_button = QPushButton('Artwork…')
+            self.art_button.setToolTip('View covers, rotate the box, add a picture or refresh artwork for this game.')
+            self.art_button.clicked.connect(self._open_artwork)
+            media = QWidget()
+            row = QHBoxLayout(media)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(self.art_button)
+            row.addWidget(self.movie_options)
+            for i, control in enumerate((self.summary, self.display_button, self.favorite_button, self.collection_button,
+                                         media, self.expand_profile), start=1):
                 self._info_layout.insertWidget(i, control)
         return self.play_bar
 
@@ -519,7 +551,7 @@ class GameDetails(QWidget):
 
 
         self.launch_button = QPushButton(
-            "▶ Launch Game"
+            "▶ Play"
         )
 
         self.launch_button.setObjectName(
@@ -657,7 +689,9 @@ class GameDetails(QWidget):
         if self.play_bar is not None:
             if selection_changed:
                 self.expand_profile.setChecked(False)
-            facts = '  ·  '.join(filter(None, (short_system(game), str(game.year or ''), str(game.genre or ''))))
+            facts = '  ·  '.join(filter(None, (
+                short_system(game), str(game.year or ''), str(getattr(game, 'genre', '') or '').strip()
+            )))
             story = ' '.join(str(getattr(game, 'description', '') or '').split())
             if len(story) > 200:
                 story = story[:200].rsplit(' ', 1)[0] + '…'
@@ -908,19 +942,26 @@ class GameDetails(QWidget):
             note = f'Unable to read emulator settings. {exc}'
 
         direct = self._backend == DIRECT
+        if self.play_bar is not None:
+            self.display_button.setVisible(direct and platform in CLASSIC and bool(self.receivers(self.display_requested)))
+            identified = direct and bool(display_editions(game))
+            self.display_button.setEnabled(identified)
+            self.display_button.setToolTip(
+                'Choose how to show this game and add a frame in Media → Bezels.' if identified else
+                'Refresh the Library to identify the game file before changing its display.')
         core = getattr(game, 'core', '')
         if direct:
             profile = core_profile_for(platform)
             core = profile.library_name
-            self.launch_button.setText('▶ Launch with Managed Libretro')
+            self.launch_button.setText('▶ Play · Managed Libretro')
             self.launch_button.setToolTip(f'Play with {core} without starting RetroArch')
             note = self._direct_guidance(profile)
         elif self._backend == SNES9X:
-            self.launch_button.setText('▶ Launch with Snes9x')
+            self.launch_button.setText('▶ Play · Snes9x')
             self.launch_button.setToolTip(STANDALONE_NOTICE)
         else:
-            self.launch_button.setText('▶ Launch Game')
-            self.launch_button.setToolTip(note or 'Launch with RetroArch')
+            self.launch_button.setText('▶ Play')
+            self.launch_button.setToolTip(note or 'Play with RetroArch')
 
         if game is not None:
             lines = [f'System: {game.platform}', f'Core: {core}']
@@ -933,7 +974,15 @@ class GameDetails(QWidget):
         self.presentation_studio.set_game(None if direct else game)
         self._refresh_launch_button()
 
-    def _direct_guidance(self, profile):
+    def refresh_managed_note(self, checks):
+        """Reflect a fresh Settings check without probing the selected core again."""
+        platform = getattr(self.current_game, 'rvdb_platform_id', '')
+        if self._backend == DIRECT and platform in checks:
+            note = self._direct_guidance(core_profile_for(platform), checks[platform])
+            self.backend_note.setText(note)
+            self.backend_note.setVisible(bool(note))
+
+    def _direct_guidance(self, profile, result=None):
         if self._managed_running(selected=True):
             return _MANAGED_SAVE_NOTE
         variants = GameEditionLauncher.variants_for_game(self.current_game)
@@ -945,20 +994,37 @@ class GameDetails(QWidget):
             return f'Add a loose cartridge file ({formats}) to the Library for direct play.'
 
         status = getattr(self.launcher, 'managed_libretro_status', None)
-        if callable(status):
+        if result is None and callable(status):
             try:
                 result = status(self.current_game.rvdb_platform_id)
             except (OSError, RuntimeError, ValueError) as exc:
                 result = (False, str(exc))
-            if isinstance(result, tuple) and len(result) == 2 and result[0] is False:
-                message = str(result[1])
-                return message if 'settings' in message.lower() else f'{message} Check Managed Libretro in Settings.'
+        if isinstance(result, tuple) and len(result) == 2 and result[0] is False:
+            message = availability_message(str(result[1]))
+            return message if 'settings' in message.lower() else f'{message} Check Managed Libretro in Settings.'
         if archived:
             return 'Choose a version if prompted. Each archived version has its own saves.'
         return _MANAGED_SAVE_NOTE
 
+    def _open_display(self):
+        if self._backend == DIRECT and display_editions(self.current_game):
+            self.display_requested.emit(self.current_game)
+
+    def _open_artwork(self):
+        if self.current_game is None:
+            return
+        try:
+            config = self.launch_controller.config_loader.load()
+            folder = config.get('paths', {}).get('artwork', {}).get('directory', '')
+        except (OSError, ValueError):
+            folder = ''
+        preview = CoverPreview(self, self.current_game, folder)
+        preview.settings.setVisible(bool(self.receivers(self.artwork_requested)))
+        preview.settings_requested.connect(self.artwork_requested)
+        preview.open()
+
     def _open_movies(self):
-        if getattr(self.current_game, 'rvdb_platform_id', None) in CONSOLES:
+        if getattr(self.current_game, 'rvdb_platform_id', None) in MOVIE_SYSTEMS:
             self.movies_requested.emit(self.current_game)
 
     def bind_movies(self, preferences):
@@ -979,7 +1045,7 @@ class GameDetails(QWidget):
         self.movie_message.hide()
         if (self.current_game is None or self._movie_preferences is None or self.play_bar is None
                 or not self.play_bar.info.isChecked()
-                or getattr(self.current_game, 'rvdb_platform_id', '') not in CONSOLES):
+                or getattr(self.current_game, 'rvdb_platform_id', '') not in MOVIE_SYSTEMS):
             return
         self.movie_options.show()
         try:
@@ -1008,35 +1074,7 @@ class GameDetails(QWidget):
             self.movie_message.show()
 
     def _refresh_cover(self):
-
-        self.cover.clear()
-        self.cover.setToolTip("")
-        self.cover.setAccessibleName("Cover for " + str(self.current_game.name))
-        artwork = getattr(
-            self.current_game,
-            "artwork",
-            "",
-        )
-
-        if artwork:
-
-            pixmap = QPixmap(
-                artwork
-            )
-
-            if not pixmap.isNull():
-
-                self.cover.setPixmap(
-                    pixmap.scaled(
-                        self.cover.size(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
-
-                return
-
-        self.cover.set_missing(self.current_game)
+        self.cover.show_cover(self.current_game)
 
     def _refresh_favorite_button(self):
 
@@ -1397,6 +1435,17 @@ class GameDetails(QWidget):
         return self.launch_controller._cheat_runtime_file(cheats)
 
 
+    def _choose_for_play(self):
+        # Save management also asks for a physical edition. Only Play can open Media Studio.
+        game = self.current_game
+        variant = self._select_game_edition()
+        studio = getattr(self, 'studio', None)
+        if variant is None or self.current_game is not game:
+            return None
+        if studio is not None and not studio.before_play(game, variant):
+            return None
+        return variant if self.current_game is game else None
+
     def launch_game(self):
         controller = self.launch_controller
         for name in ('config', 'core_resolver', 'launcher', 'process_lifecycle',
@@ -1404,7 +1453,7 @@ class GameDetails(QWidget):
             setattr(controller, name, getattr(self, name))
         self._launch_session_active = controller.launch(
             self.current_game,
-            choose_edition=self._select_game_edition,
+            choose_edition=self._choose_for_play,
             choose_archive=self._select_archive_member,
             choose_cheats=self._select_cheats,
             status=self._set_launch_status,

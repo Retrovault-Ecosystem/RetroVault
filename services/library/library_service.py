@@ -16,6 +16,7 @@ from services.library.collections import (
     CollectionStore,
 )
 from services.artwork import ArtworkService
+from services.artwork.collection import card_styles
 from services.library.canonicalization import LibraryCanonicalizer
 
 
@@ -70,9 +71,11 @@ class LibraryService:
             artwork_service
             if artwork_service is not None
             else ArtworkService(
-                directory=artwork_directory, rvdb_resolver=rvdb_resolver
+                directory=artwork_directory, rvdb_resolver=rvdb_resolver,
             )
         )
+        if artwork_service is None:
+            self.artwork.card = card_styles(self.sources.config)
 
         state_path = getattr(self.state, "state_file", None)
         self.identity_registry = identity_registry or (
@@ -200,6 +203,8 @@ class LibraryService:
         )
 
         game.local_file_id = str(variant.get("local_file_id", "") or "")
+        if "rvdb_game_id" in variant:
+            game.rvdb_game_id = variant["rvdb_game_id"]
 
         game.source = str(
             variant.get(
@@ -259,6 +264,9 @@ class LibraryService:
         game.artwork = str(variant.get("artwork", "") or "")
         game.artwork_origin = str(variant.get("artwork_origin", "") or "")
         game.artwork_explicit = str(variant.get("artwork_explicit", "") or "")
+        game.artwork_items = tuple(variant.get("artwork_items", ()))
+        game.artwork_style = variant.get("artwork_style", "")
+        game.artwork_choice = variant.get("artwork_choice", "")
         game.variants = []
 
         return game
@@ -754,6 +762,9 @@ class LibraryService:
                 "artwork",
                 "artwork_origin",
                 "artwork_explicit",
+                "artwork_items",
+                "artwork_style",
+                "artwork_choice",
                 "favorite",
                 "rvdb_platform_id",
                 "rvdb_game_id",

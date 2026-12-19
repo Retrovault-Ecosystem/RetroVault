@@ -76,6 +76,7 @@ def prepare_library(request, control):
     from services.library.library_builder import LibraryBuilder
     from services.library.bulk_import import BulkImporter
     from services.artwork.service import ArtworkService
+    from services.artwork.collection import card_styles
     from services.library.canonicalization import LibraryCanonicalizer
     from services.library.identity import game_identity, location_key
 
@@ -104,7 +105,8 @@ def prepare_library(request, control):
     else:
         physical = incoming
     artwork = ArtworkService(directory=request.config.get('paths', {}).get('artwork', {}).get('directory', ''),
-                             rvdb_resolver=request.resolver, control=control)
+                             rvdb_resolver=request.resolver, control=control,
+                             card=card_styles(request.config))
     control.report('Artwork', 0)
     for index, game in enumerate(physical):
         control.report('Artwork', index)

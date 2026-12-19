@@ -1,4 +1,5 @@
 from ui.widgets.browser_filter import BrowserFilter
+from ui.pages.media_hub import SelectionPanel, file_info
 from services.library.presentation_studio import LibraryPresentationStudioService
 from pathlib import Path
 
@@ -78,7 +79,7 @@ class ShadersPage(QWidget):
         )
 
         self.subtitle_label = QLabel(
-            "These filters change the look of games in RetroArch. A CRT filter gives the picture a classic TV look."
+            "Filters change how a RetroArch game looks. Try a CRT filter for the look of a classic TV."
         )
         self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setObjectName(
@@ -208,9 +209,18 @@ class ShadersPage(QWidget):
         )
         layout.setSpacing(14)
 
-        layout.addWidget(
-            self.title_label
-        )
+        header = QHBoxLayout()
+        header.addWidget(self.title_label)
+        self.media_title = QLabel('Screen filters')
+        self.media_title.setObjectName('PakTitle')
+        self.media_title.hide()
+        header.addWidget(self.media_title, 1)
+        self.included = QPushButton('Included filters…')
+        self.included.setObjectName('PakButton')
+        self.included.setToolTip('View the TV filters included with RetroVault. No download.')
+        self.included.hide()
+        header.addWidget(self.included)
+        layout.addLayout(header)
         layout.addWidget(
             self.subtitle_label
         )
@@ -219,7 +229,7 @@ class ShadersPage(QWidget):
         path_row.setSpacing(10)
 
         directory_label = QLabel(
-            "Shader directory:"
+            "Filter folder"
         )
         directory_label.setObjectName(
             "ShadersDirectoryLabel"
@@ -239,12 +249,15 @@ class ShadersPage(QWidget):
         layout.addLayout(
             path_row
         )
-        self.list_filter = BrowserFilter(self.shader_list, "Search installed shaders")
+        self.list_filter = BrowserFilter(
+            self.shader_list, "Find a filter",
+            "No filters here yet. Try Included filters or add a preset to the folder above.")
         filter_row = QHBoxLayout()
         filter_row.setSpacing(14)
         filter_row.addWidget(self.list_filter, 1)
         filter_row.addWidget(self.count_label)
-        self.media_button = QPushButton("Browse Media Paks")
+        self.media_button = QPushButton("Browse Creators")
+        self.media_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.media_button.setToolTip("See selected creators and read what each collection includes.")
         self.media_button.hide()
         filter_row.addWidget(self.media_button)
@@ -283,54 +296,11 @@ class ShadersPage(QWidget):
         details.addWidget(
             self.name_value
         )
-        preset_type_label = QLabel(
-            "Preset type"
-        )
-        preset_type_label.setObjectName(
-            "ShadersFieldLabel"
-        )
-        details.addWidget(
-            preset_type_label
-        )
-        details.addWidget(
-            self.type_value
-        )
-        preset_path_label = QLabel(
-            "Preset path"
-        )
-        preset_path_label.setObjectName(
-            "ShadersFieldLabel"
-        )
-        details.addWidget(
-            preset_path_label
-        )
-        details.addWidget(
-            self.preset_value
-        )
-        passes_label = QLabel(
-            "Referenced shader passes"
-        )
-        passes_label.setObjectName(
-            "ShadersFieldLabel"
-        )
-        details.addWidget(
-            passes_label
-        )
-        details.addWidget(
-            self.passes_value
-        )
-        missing_label = QLabel(
-            "Missing dependencies"
-        )
-        missing_label.setObjectName(
-            "ShadersFieldLabel"
-        )
-        details.addWidget(
-            missing_label
-        )
-        details.addWidget(
-            self.missing_value
-        )
+        self.studio_button = QPushButton('Open in Media Studio…')
+        self.studio_button.setToolTip('Start with the selected filter, then choose a game or system.')
+        self.studio_button.setObjectName('PakAction')
+        self.studio_button.hide()
+        details.addWidget(self.studio_button)
         readiness_label = QLabel(
             "Status"
         )
@@ -347,7 +317,7 @@ class ShadersPage(QWidget):
         details.addSpacing(8)
 
         assignment_label = QLabel(
-            "Saved Presentation Preferences — qualified platform packages control launch visuals"
+            "Choose where RetroArch will use this filter. Built-in sets take priority."
         )
         assignment_label.setObjectName(
             "ShadersAssignmentTitle"
@@ -365,6 +335,12 @@ class ShadersPage(QWidget):
             self.game_button
         )
 
+        self.file_details = file_info(details, 'Shaders', (
+            ('Filter type', self.type_value),
+            ('Filter file', self.preset_value),
+            ('Steps', self.passes_value),
+            ('Missing files', self.missing_value),
+        ))
         details.addStretch(1)
 
         # Long asset details must not set the minimum size of every page.
@@ -373,7 +349,8 @@ class ShadersPage(QWidget):
         self.details_scroll.setWidgetResizable(True)
         self.details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.details_scroll.setWidget(details_frame)
-        content.addWidget(self.details_scroll, 2)
+        self.selection = SelectionPanel(self.details_scroll, 'filter')
+        content.addWidget(self.selection, 2)
 
         layout.addLayout(
             content,
@@ -458,6 +435,8 @@ class ShadersPage(QWidget):
         )
 
         self.list_filter.refresh()
+        self.shader_list.setVisible(bool(count))
+        self.list_filter.setVisible(bool(count) or bool(self.list_filter.edit.text()))
         self.clear_details()
 
         if count:
@@ -481,6 +460,7 @@ class ShadersPage(QWidget):
             )
 
     def clear_details(self):
+        self.selection.explain(bool(self.shaders))
         self.name_value.setText(
             "Select a shader preset"
         )
@@ -514,6 +494,7 @@ class ShadersPage(QWidget):
             return
 
         shader = self.shaders[row]
+        self.selection.show_details()
 
         assignable = (
             shader.ready

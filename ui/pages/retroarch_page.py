@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QFrame,
     QTextBrowser,
+    QPushButton,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -54,15 +55,15 @@ class RetroArchPage(QWidget):
             14
         )
 
-        title = QLabel(
-            "RetroArch"
+        self.title_label = title = QLabel(
+            "RetroArch cores"
         )
         title.setObjectName(
             "RetroArchTitle"
         )
 
         subtitle = QLabel(
-            "Explore players for each system. This catalog lists known cores, including ones you haven’t installed."
+            "A core is a plug-in that lets RetroArch play a system’s games. Choose one to see the systems it works with."
         )
         subtitle.setWordWrap(True)
         subtitle.setObjectName(
@@ -88,12 +89,16 @@ class RetroArchPage(QWidget):
         main_layout.addWidget(
             title
         )
-        main_layout.addWidget(
-            subtitle
-        )
-        main_layout.addWidget(
-            self.summary_label
-        )
+        actions = QHBoxLayout()
+        actions.addWidget(subtitle, 1)
+        self.all_systems = QPushButton('All systems')
+        self.all_systems.setToolTip('Find consoles and computers by name or family.')
+        self.core_settings = QPushButton('Set up RetroArch')
+        self.core_settings.setToolTip('Show where to choose RetroArch and its cores folder.')
+        for button in (self.all_systems, self.core_settings):
+            button.hide()
+            actions.addWidget(button)
+        main_layout.addLayout(actions)
 
         content_layout = QHBoxLayout()
         content_layout.setSpacing(
@@ -122,7 +127,7 @@ class RetroArchPage(QWidget):
         )
 
         cores_title = QLabel(
-            "Known RVDB Cores"
+            "Core guide"
         )
         cores_title.setObjectName(
             "RetroArchSectionTitle"
@@ -144,7 +149,7 @@ class RetroArchPage(QWidget):
         browser_layout.addWidget(
             self.core_count_label
         )
-        self.list_filter = BrowserFilter(self.core_list, "Search known cores")
+        self.list_filter = BrowserFilter(self.core_list, "Find a core", "The local core list is unavailable.")
         browser_layout.addWidget(self.list_filter)
         browser_layout.addWidget(
             self.core_list,
@@ -190,15 +195,13 @@ class RetroArchPage(QWidget):
         detail_layout.addWidget(
             self.core_name_label
         )
-        detail_layout.addWidget(
-            self.core_id_label
-        )
+
         detail_layout.addSpacing(
             8
         )
 
         compatibility_title = QLabel(
-            "Platform Compatibility"
+            "What it plays"
         )
         compatibility_title.setObjectName(
             "RetroArchSectionTitle"
@@ -209,13 +212,13 @@ class RetroArchPage(QWidget):
         )
 
         self.platforms_label = QLabel(
-            "Platforms"
+            "Systems"
         )
         self.playability_label = QLabel(
-            "Playability"
+            "Status"
         )
         self.evidence_label = QLabel(
-            "Evidence Records"
+            "Sources"
         )
 
         for label in (
@@ -256,7 +259,6 @@ class RetroArchPage(QWidget):
         self.compatibility_details.setObjectName("RetroArchCompatibilityDetails")
         self.compatibility_details.setOpenExternalLinks(True)
         self.compatibility_details.setMinimumHeight(280)
-        detail_layout.addWidget(self.compatibility_details)
 
         self.details_grid = QGridLayout()
         self.details_grid.setHorizontalSpacing(
@@ -316,7 +318,7 @@ class RetroArchPage(QWidget):
         )
 
         frontend_title = QLabel(
-            "Frontend Relationship"
+            "Player"
         )
         frontend_title.setObjectName(
             "RetroArchSectionTitle"
@@ -327,7 +329,7 @@ class RetroArchPage(QWidget):
         )
 
         self.frontends_label = QLabel(
-            "Launched By"
+            "Plays in"
         )
         self.frontends_label.setObjectName(
             "RetroArchFieldLabel"
@@ -371,9 +373,14 @@ class RetroArchPage(QWidget):
         detail_layout.addLayout(
             self.frontend_grid
         )
-        detail_layout.addStretch(
-            1
-        )
+        self.more = QPushButton('Show sources and details')
+        self.more.setCheckable(True)
+        detail_layout.addWidget(self.more)
+        self.more.toggled.connect(self._details_visible)
+        for widget in (self.core_id_label, self.summary_label, self.compatibility_details):
+            detail_layout.addWidget(widget)
+        self._details_visible(False)
+        detail_layout.addStretch(1)
 
         detail_scroll = QScrollArea()
         detail_scroll.setWidgetResizable(
@@ -457,7 +464,7 @@ class RetroArchPage(QWidget):
         )
 
         self.status_label.setText(
-            "RVDB bundle loaded successfully."
+            "This guide includes cores you may need to install. For a larger list, open Systems."
         )
 
         self.summary_label.setText(
@@ -489,6 +496,11 @@ class RetroArchPage(QWidget):
             self.core_list.setCurrentRow(0)
         else:
             self._clear_details()
+
+    def _details_visible(self, show):
+        self.more.setText('Hide sources and details' if show else 'Show sources and details')
+        for widget in (self.summary_label, self.core_id_label, self.compatibility_details):
+            widget.setVisible(show)
 
     def _core_selected(
         self,
@@ -527,6 +539,7 @@ class RetroArchPage(QWidget):
         self,
         core: RVDBCoreView,
     ) -> None:
+        self.more.setEnabled(True)
         self._show_compatibility(core)
         self.core_name_label.setText(
             self._core_display_name(
@@ -600,7 +613,9 @@ class RetroArchPage(QWidget):
         self.compatibility_details.setHtml(''.join(sections))
 
     def _clear_details(self) -> None:
-        self.compatibility_details.setPlainText("Select a core to inspect RVDB claims and evidence.")
+        self.more.setChecked(False)
+        self.more.setEnabled(False)
+        self.compatibility_details.setPlainText("Select a core to see what it can play.")
         self.core_name_label.setText(
             "Select a core"
         )

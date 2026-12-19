@@ -57,7 +57,7 @@ class CoreResolver:
             return CoreResolution("incompatible", identity, message=f"Core {identity} is not eligible for {platform_id}.")
         return CoreResolution("selected", identity)
 
-    def resolve(self, name, platform_id=None):
+    def resolve(self, name, platform_id=None, *, canceled=None):
         selection = self.selection(name, platform_id)
         if selection.status != "selected":
             return selection
@@ -79,8 +79,13 @@ class CoreResolver:
             def scan_error(error):
                 raise error
             for root, dirs, files in os.walk(directory, onerror=scan_error):
+                if canceled is not None and canceled():
+                    # A background inventory must never publish a partial match.
+                    raise InterruptedError('Core inspection was canceled.')
                 dirs.sort()
                 for filename in sorted(files):
+                    if canceled is not None and canceled():
+                        raise InterruptedError('Core inspection was canceled.')
                     if Path(filename).suffix.casefold() != core_suffix():
                         continue
                     if canonical_libretro_core_identity(filename) != identity:

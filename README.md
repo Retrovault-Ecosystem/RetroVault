@@ -1,10 +1,17 @@
 # RetroVault
 
-**Application status · 16 December 2026.** [Managed Libretro](docs/managed_libretro.md)
+**Application status · 19 December 2026.** [Managed Libretro](docs/managed_libretro.md)
 is available for NES and SNES in regular RetroVault. Existing console preferences
 are retained. New profiles default to RetroArch. Core acquisition requires an
 explicit user action. See [application safeguards and verification](docs/project_audit_2026_11_02.md#concurrent-changes)
 for the current audit, including the remaining distribution decisions.
+
+In **Game Library**, switch between Games, Systems and Playlists. When a game
+has several versions, **Play** lets you choose the file from one card.
+Open **Media** for packs, artwork, themes, bezels, overlays, filters,
+videos, sounds and creators. Open **Settings**
+for configuration and the RetroArch core guide. Use the centered **How do I…?**
+button or the [RetroVault desktop guide](docs/gui.md) for help.
 
 Current roadmap: **USQE — Usability, Scale and Qualified Expansion**.
 **Milestones #1–#9 complete; #10 complete; #11 complete; #12 complete.** See [USQE roadmap](docs/usability_scale_qualified_expansion_roadmap.md) and [decision baseline](docs/usqe_milestone1_decisions.md).
@@ -72,14 +79,25 @@ separate worker per game and shares compatible cores and saves with the Desktop 
 
 ## Customization
 
-Future support:
+Select a game and choose **Media…** to open [Media Studio](docs/gui.md#media-studio).
+Choose pictures, clips, bezels, overlays and filters for your games and systems.
+Menu themes and sounds apply across RetroVault. **Show before play** is optional.
+Press **F1** in the main window for step-by-step help.
 
-- ES-DE themes
-- RetroArch overlays
-- CRT shaders
-- Bezels
-- Wallpapers
-- Controller profiles
+Open **Game Library → Artwork…** to [find missing images, turn a 3D box
+or refresh one game](docs/gui.md#library-artwork). Local pictures work
+offline. Automatic downloads and update checks start off.
+
+Use **Media → Media Packs** for [optional themes, game and system
+bezels, overlays, 3D box sets, video previews and menu sounds](docs/gui.md#get-media).
+With [EmuMovies](docs/gui.md#choose-files-from-emumovies), review a collection
+and select the pictures or videos to keep. You can also use local files.
+Managed NES and SNES games can start full screen or in a window. Set a console
+default or give a single game its own look. Try the full-screen preview before
+saving. [Choose a frame](docs/gui.md#full-screen-play-and-bezels).
+
+RetroArch keeps its own overlays, CRT shaders and controller profiles.
+The [Managed Libretro controls](docs/managed_libretro.md#playing) apply during direct play.
 
 ---
 

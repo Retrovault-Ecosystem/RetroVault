@@ -157,7 +157,7 @@ def test_game_details_presentation_semantics():
         == "LibraryLaunchStatus"
     )
 
-    assert details.launch_button.text() == "▶ Launch Game"
+    assert details.launch_button.text() == "▶ Play"
     assert details.stop_button.text() == "■ Stop Game"
     assert not details.launch_button.isEnabled()
     assert not details.stop_button.isEnabled()

@@ -7,6 +7,7 @@ from services.media_paks import NES, SNES, CONSOLES
 from PyQt6.QtCore import Qt, QSize, QRect
 from PyQt6.QtGui import QPixmap, QColor, QImageReader, QFontMetrics
 from ui.pages.media_paks import Themes, Bezels, Overlays, Movies
+from ui.pages.media_hub import EditorTab, PackShelf, system_title
 from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QTabWidget,
     QStyle, QStyledItemDelegate,
     QSizePolicy,
@@ -178,17 +180,17 @@ class NativeVisualsPage(QWidget):
         self.assets = []
         self.statuses = []
         self._all_statuses = []
+        self._pack_system = ''
 
         self.title_label = QLabel(
-            "RetroVault Visuals"
+            "Included media"
         )
         self.title_label.setObjectName(
             "PageTitle"
         )
 
         self.subtitle_label = QLabel(
-            "Curated visual presentations created "
-            "for RetroVault."
+            "Choose a frame or TV filter to preview. These files are already on your computer."
         )
         self.subtitle_label.setObjectName(
             "PageSubtitle"
@@ -198,7 +200,7 @@ class NativeVisualsPage(QWidget):
         )
 
         self.collection_label = QLabel(
-            "RetroVault Collection"
+            "From RetroVault"
         )
         self.collection_label.setObjectName(
             "VisualsCollectionTitle"
@@ -222,7 +224,7 @@ class NativeVisualsPage(QWidget):
             "VisualsSearch"
         )
         self.search_edit.setPlaceholderText(
-            "Search RetroVault visuals…"
+            "Search included items…"
         )
         self.search_edit.setClearButtonEnabled(
             True
@@ -233,13 +235,13 @@ class NativeVisualsPage(QWidget):
             "VisualsTypeFilter"
         )
         self.type_filter.addItem(
-            "All Visual Types",
+            "All types",
             "",
         )
 
         for asset_type in VisualAssetType:
             self.type_filter.addItem(
-                asset_type.value.title(),
+                {'overlay': 'Overlays', 'shader': 'Filters'}.get(asset_type.value, asset_type.value.title()),
                 asset_type.value,
             )
 
@@ -484,38 +486,62 @@ class NativeVisualsPage(QWidget):
         shell.setContentsMargins(26, 20, 22, 16)
         shell.setSpacing(12)
         banner = QHBoxLayout()
-        heading = QLabel("Media Paks")
+        self.heading = heading = QLabel("Media")
         heading.setObjectName("PageTitle")
         banner.addWidget(heading)
         banner.addStretch()
-        note = QLabel("No automatic downloads")
-        note.setObjectName("PakKicker")
-        banner.addWidget(note)
+        self.studio_button = QPushButton('Media Studio…')
+        self.studio_button.setToolTip('Choose a game or system to change its pictures, frames, overlays and videos.')
+        self.studio_button.setObjectName('PakAction')
+        self.studio_button.hide()
+        banner.addWidget(self.studio_button)
+        self.artwork_button = QPushButton('Library artwork…')
+        self.artwork_button.setToolTip('View local artwork settings, find missing pictures or refresh games by system.')
+        self.artwork_button.setObjectName('PakButton')
+        self.artwork_button.hide()
+        banner.addWidget(self.artwork_button)
+        self.downloads_button = QPushButton('Get media…')
+        self.downloads_button.setToolTip('Choose additional themes, bezels, overlays, videos and menu sounds.')
+        self.downloads_button.setObjectName('PakButton')
+        self.downloads_button.hide()
+        banner.addWidget(self.downloads_button)
         shell.addLayout(banner)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("PakTabs")
         self.tabs.setUsesScrollButtons(True)
         shell.addWidget(self.tabs, 1)
-        originals = QWidget()
+        self.packs = QStackedWidget()
+        self.shelf = PackShelf()
+        self.included = QWidget()
+        self.packs.addWidget(self.shelf)
+        self.packs.addWidget(self.included)
+        self.artwork = EditorTab('art')
+        self.sounds = EditorTab('sound')
         self.themes = Themes()
         self.bezels = Bezels()
         self.creators = Overlays()
         self.movies = Movies()
         for page, name, tip in (
-            (originals, 'RetroVault Originals', 'Included frames and TV-style filters. Install copies locally for RetroArch.'),
-            (self.themes, 'Themes', 'Change the menu colors. All four themes are included.'),
+            (self.packs, 'Media Packs', 'Browse the included collections and choose optional downloads.'),
+            (self.artwork, 'Artwork', 'Choose a game to manage its covers, logos, screenshots and more.'),
+            (self.themes, 'Themes', 'Try a new color for the menus and Library.'),
             (self.bezels, 'Bezels', 'Choose an included frame, use your own picture or download a single border for NES or SNES.'),
-            (self.creators, 'Overlays', 'Find console art, decorative borders and screen effects on selected creator sites.'),
-            (self.movies, 'Movies', 'Find gameplay clips on EmuMovies and link local MP4 files to Library games.'),
+            (self.movies, 'Videos', 'Add video previews to your games or link a folder of movies.'),
+            (self.sounds, 'Sounds', 'Choose a sound for moving between menus or keep them silent.'),
+            (self.creators, 'Creators', 'Explore the people and sites behind these collections.'),
         ):
             index = self.tabs.addTab(page, name)
             self.tabs.setTabToolTip(index, tip)
             self.tabs.tabBar().setAccessibleTabName(index, name)
 
-        layout = QVBoxLayout(originals)
+        layout = QVBoxLayout(self.included)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(9)
         top = QHBoxLayout()
+        self.back_to_packs = QPushButton('←  Back to packs')
+        self.back_to_packs.setObjectName('PakButton')
+        self.back_to_packs.clicked.connect(self.show_packs)
+        top.addWidget(self.back_to_packs)
         top.addWidget(self.title_label)
         top.addSpacing(6)
         top.addWidget(self.subtitle_label, 1)
@@ -687,15 +713,8 @@ class NativeVisualsPage(QWidget):
                 1,
             )
 
-        details.addWidget(
-            metadata_frame
-        )
-
-        details.addSpacing(8)
-
-
         assignment_label = QLabel(
-            "RetroVault Presentation Assignment"
+            "Where to use it"
         )
         assignment_label.setObjectName(
             "VisualsAssignmentTitle"
@@ -780,6 +799,13 @@ class NativeVisualsPage(QWidget):
             assignment_summary
         )
 
+        self.file_details = QPushButton('File details and credits')
+        self.file_details.setCheckable(True)
+        self.file_details.setObjectName('PakButton')
+        metadata_frame.hide()
+        self.file_details.toggled.connect(metadata_frame.setVisible)
+        details.addWidget(self.file_details)
+        details.addWidget(metadata_frame)
         details.addStretch(1)
 
         self.details_scroll = QScrollArea()
@@ -814,6 +840,38 @@ class NativeVisualsPage(QWidget):
         self.try_bezel.hide()
         footer.addWidget(self.try_bezel)
         layout.addLayout(footer)
+
+    def show_packs(self):
+        self.tabs.setCurrentWidget(self.packs)
+        self.packs.setCurrentWidget(self.shelf)
+        if self._pack_system:
+            self._pack_system = ''
+            self.title_label.setText('Included media')
+            self.clear_filters(force=True)
+
+    def show_included(self, *, system='', kind=''):
+        self.tabs.setCurrentWidget(self.packs)
+        self.packs.setCurrentWidget(self.included)
+        self._pack_system = system
+        self.title_label.setText(system or 'Included media')
+        self.clear_filters(force=True)
+        if kind:
+            self.type_filter.setCurrentIndex(self.type_filter.findData(kind))
+        if self.statuses:
+            ready = [i for i, status in enumerate(self.statuses)
+                     if not isinstance(status, _UnavailableVisual)]
+            frame = next((i for i in ready if self.statuses[i].asset.asset_type is VisualAssetType.OVERLAY), None)
+            self.visual_list.setCurrentRow(frame if frame is not None else (ready or [0])[0])
+        self.details_scroll.verticalScrollBar().setValue(0)
+        self.visual_list.setFocus()
+
+    def adapt(self, compact):
+        if compact:
+            self.preview.setMinimumSize(320, 200)
+            self.visual_list.setMinimumWidth(226)
+        else:
+            self.preview.setMinimumSize(420, 300)
+            self.visual_list.setMinimumWidth(280)
 
     def _try_desktop_frame(self):
         status = self._selected_status()
@@ -959,10 +1017,8 @@ class NativeVisualsPage(QWidget):
             or self.type_filter.currentData()
         )
 
-    def clear_filters(
-        self,
-    ):
-        if not self._filters_active():
+    def clear_filters(self, *, force=False):
+        if not force and not self._filters_active():
             return
 
         preserve_asset_id = (
@@ -1045,9 +1101,7 @@ class NativeVisualsPage(QWidget):
 
                 self.visual_list.addItem(label)
                 item = self.visual_list.item(row)
-                system = asset.display_name.split(" — ", 1)[0]
-                system = system.replace('Super Nintendo Entertainment System', 'Nintendo SNES').replace(
-                    'Nintendo Entertainment System', 'Nintendo NES')
+                system = system_title(asset)
                 is_frame = asset.asset_type is VisualAssetType.OVERLAY
                 kind = 'Classic frame' if is_frame else 'TV filter' if asset.asset_type is VisualAssetType.SHADER else 'Art'
                 item.setData(Qt.ItemDataRole.UserRole, (system, kind, self._status_display(status.status), _thumbnail(status)))
@@ -1075,9 +1129,8 @@ class NativeVisualsPage(QWidget):
             self.assets
         )
 
-        total = len(
-            self._all_statuses
-        )
+        total = sum(not self._pack_system or system_title(s.asset) == self._pack_system
+                    for s in self._all_statuses)
 
         self.clear_filters_button.setEnabled(
             self._filters_active()
@@ -1154,6 +1207,7 @@ class NativeVisualsPage(QWidget):
                 status.asset
                 for status
                 in self._all_statuses
+                if not self._pack_system or system_title(status.asset) == self._pack_system
             )
         )
 
@@ -1222,6 +1276,7 @@ class NativeVisualsPage(QWidget):
             self.assets = []
             self.statuses = []
             self._all_statuses = []
+            self.shelf.refresh([], _thumbnail)
 
             self.visual_list.clear()
             self.clear_details()
@@ -1240,6 +1295,7 @@ class NativeVisualsPage(QWidget):
         self._all_statuses = list(
             statuses
         )
+        self.shelf.refresh(statuses, _thumbnail)
 
         self._apply_filters(
             preserve_asset_id=(
@@ -1510,8 +1566,9 @@ class NativeVisualsPage(QWidget):
         for scope, label in labels:
             label.setText(scope.title() + ': ' + self._assignment_display(state[scope].overlay))
         if state['error']:
-            self.effective_assignment_value.setText('Effective: unavailable')
-            self.status_label.setText('Unable to resolve RetroVault visual assignment: ' + state['error'])
+            self.effective_assignment_value.setText('Active overlay unavailable. ' + state['error'])
+            if not self._show_first_frame:
+                self.status_label.setText('Unable to resolve RetroVault visual assignment: ' + state['error'])
         else:
             self.effective_assignment_value.setText(
                 ('Launch: ' if state['launch'] else 'Saved: ')

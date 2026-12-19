@@ -530,6 +530,42 @@ def test_classic_frame_surrounds_real_player_paint_without_distorting_video(sess
     session.state.assert_not_called()
 
 
+@pytest.mark.parametrize('style', ['classic', 'theme.ember', 'theme.lagoon', 'theme.midnight', 'theme.violet'])
+def test_fullscreen_toggle_with_and_without_decoration_keeps_pixels_and_slots(session, style):
+    from services.media_paks import NES
+    from ui.widgets.media_preview import Bezel
+    player = session.player
+    player.set_desktop_frame(Bezel.saved(NES, style))
+    player.start_fullscreen = True
+    player.open()
+    session.app.processEvents()
+    assert player.isFullScreen()
+    pixel = (38, 212, 12)
+    player._video((256, 224, bytes(pixel)*(256*224)), 4/3)
+
+    def field():
+        screen = player.grab().toImage()
+        midx, midy = screen.width()//2, screen.height()//2
+        def game_at(x, y):
+            return screen.pixelColor(x, y).getRgb()[:3] == pixel
+        assert game_at(midx, midy)
+        width = sum(game_at(x, midy) for x in range(screen.width()))
+        height = sum(game_at(midx, y) for y in range(screen.height()))
+        assert abs(width - height * 4/3) <= 1
+        return width
+
+    decorated = field()
+    QTest.keyClick(player, Qt.Key.Key_F10)
+    assert field() > decorated
+    QTest.keyClick(player, Qt.Key.Key_F10)
+    assert field() == decorated
+    QTest.keyClick(player, Qt.Key.Key_F11)
+    assert not player.isFullScreen() and not player._hide_decoration
+    assert player.frames_presented == 1 and player.state_slot == 0
+    session.state.assert_not_called()
+    session.stop.assert_not_called()
+
+
 def test_frame_choice_is_bound_to_the_profiled_console_and_only_applies_on_next_launch(session, tmp_path, monkeypatch):
     from services.emulators.trial_runtime import TrialRuntime
     from services.media_paks import NES, SNES
@@ -538,6 +574,7 @@ def test_frame_choice_is_bound_to_the_profiled_console_and_only_applies_on_next_
     runtime = TrialRuntime()
     original = object()
     runtime.set_desktop_frame(NES, original)
+    runtime.set_desktop_fullscreen(NES, True)
     runtime.set_desktop_frame(SNES, object())
     runtime.set_desktop_frame(SNES, None)
     windows = []
@@ -549,14 +586,52 @@ def test_frame_choice_is_bound_to_the_profiled_console_and_only_applies_on_next_
         return window
 
     try:
-        assert create(SNES)._decoration is None
+        second = create(SNES)
+        assert second._decoration is None and not second.start_fullscreen
         first = create(NES)
-        assert first._decoration is original
+        assert first._decoration is original and first.start_fullscreen
+        runtime.set_desktop_fullscreen(NES, False)
         runtime.set_desktop_frame(NES, None)
-        assert create(NES)._decoration is None
-        assert first._decoration is original
+        new = create(NES)
+        assert new._decoration is None and not new.start_fullscreen
+        assert first._decoration is original and first.start_fullscreen
     finally:
         for window in windows:
             window.finish()
             window.deleteLater()
         session.app.processEvents()
+
+
+def test_display_prepared_before_start_bound_to_edition_and_discarded_on_failure(session, tmp_path, monkeypatch):
+    from services.emulators.trial_runtime import TrialRuntime
+    from services.libretro_runtime.core_selection import DirectCoreCandidate
+    from services.libretro_runtime.library_runtime import ManagedLibraryRuntime
+    from services.media_paks import NES, SNES
+
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
+    runtime = TrialRuntime()
+    default, special = object(), object()
+    runtime.set_desktop_frame(NES, default)
+    provider = Mock(return_value=(special, True))
+    runtime.set_desktop_display_provider(provider)
+    test_candidate = DirectCoreCandidate(NES, 'one', Mock(), Mock())
+
+    def inspect(self, candidate):
+        provider.assert_called_once_with(NES, 'one', default, False)
+        for console, edition, frame, full in (
+                (NES, 'one', special, True), (SNES, 'one', None, False), (NES, 'two', default, False)):
+            self._run = SimpleNamespace(plan=SimpleNamespace(request=SimpleNamespace(platform_id=console)))
+            player = self._create_player(title='Test', on_stop=session.stop, edition=edition)
+            try:
+                assert player._decoration is frame and player.start_fullscreen is full
+            finally:
+                player.finish()
+                player.deleteLater()
+                self._run = None
+        raise ValueError('mock refusal')
+
+    monkeypatch.setattr(ManagedLibraryRuntime, 'launch', inspect)
+    with pytest.raises(ValueError, match='mock refusal'):
+        runtime.launch(test_candidate)
+    assert runtime._prepared_display is None
+    session.state.assert_not_called()

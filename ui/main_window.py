@@ -1,4 +1,9 @@
 from ui.library.discovery_jobs import DiscoveryJobs
+from ui.library.artwork_jobs import ArtworkJobs
+from ui.pages.artwork import ArtworkDialog
+from ui.pages.media_downloads import MediaDownloads
+from ui.library.quick_find import QuickFind
+from ui.library.widgets.media_studio import MediaStudioHub
 from config.library_preferences import LibraryPreferences
 from services.emulators.session import EmulatorSession
 from controllers.game_launch_controller import GameLaunchController
@@ -9,11 +14,12 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QMainWindow,
-    QWidget,
-    QHBoxLayout,
 )
 
 from ui.sidebar import Sidebar
+from ui.navigation.workspaces import Workspaces
+from ui.widgets.play_setup import PlaySetup
+from ui.widgets.play_guide import PlayGuide
 
 from ui.navigation.page_manager import (
     PageManager
@@ -21,6 +27,7 @@ from ui.navigation.page_manager import (
 
 from ui.pages.library_page import LibraryPage
 from ui.pages.systems_page import SystemsPage
+from services.retroarch.system_index import FAMILIES
 from ui.pages.playlists_page import PlaylistsPage
 from ui.pages.overlays_page import OverlaysPage
 from ui.pages.visuals_page import NativeVisualsPage
@@ -74,9 +81,30 @@ from services.presentation import (
 
 class MainWindow(QMainWindow):
 
+    def _open_artwork_settings(self):
+        self.pages.show_page("Settings")
+        settings = self.pages.pages["Settings"]
+        settings.settings_content.layout().activate()
+        settings.artwork_directory_edit.setFocus()
+        settings.settings_scroll.ensureWidgetVisible(settings.artwork_directory_edit, 0, 55)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'workspaces'):
+            self.workspaces.adapt(event.size().width())
 
     def shutdown_runtime(self):
         """Stop only this application's owned launch tree and resources."""
+        media = getattr(self, 'media_downloads', None)
+        if media is not None and not media.shutdown():
+            self._close_after_discovery = True
+            self.statusBar().showMessage('Stopping the current media download…')
+            return False
+        artwork = getattr(self, 'artwork_jobs', None)
+        if artwork is not None and not artwork.shutdown():
+            self._close_after_discovery = True
+            self.statusBar().showMessage('Finishing the current artwork file before closing…')
+            return False
         jobs = getattr(self, 'discovery_jobs', None)
         if jobs is not None and not jobs.shutdown():
             self._close_after_discovery = True
@@ -91,6 +119,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Runtime shutdown incomplete: {exc}")
             return False
         self.process_lifecycle_timer.stop()
+        checks = getattr(self, 'play_setup', None)
+        if checks is not None:
+            checks.cancel()
         return True
 
     def _defer_game_exit(self, source):
@@ -323,6 +354,7 @@ class MainWindow(QMainWindow):
 
         systems_page = SystemsPage(
             rvdb_service,
+            families=FAMILIES,
             games_provider=(
                 controller.get_games
             ),
@@ -336,6 +368,11 @@ class MainWindow(QMainWindow):
             systems_page
         )
 
+        def add_games():
+            self.pages.show_page('Library')
+            library_page.toolbar.bulk_import_button.click()
+
+        systems_page.add_games_requested.connect(add_games)
         systems_page.statistics_provider = controller.platform_statistics
 
         systems_page.collection_names_provider = (
@@ -500,30 +537,64 @@ class MainWindow(QMainWindow):
         )
 
         settings_page = SettingsPage()
+        cores = self.pages.pages['RetroArch']
+        cores.all_systems.show()
+        cores.core_settings.show()
+        cores.all_systems.clicked.connect(lambda: self._from_help('systems'))
+        cores.core_settings.clicked.connect(lambda: self._from_help('retroarch'))
         media = self.pages.pages["RetroVault Visuals"]
         preferences = bind_media(media, settings_page.settings_service, managed_libretro, self.pages.show_page)
         def browse_creators():
             media.tabs.setCurrentWidget(media.creators)
             self.pages.show_page("RetroVault Visuals")
 
+        def preview_overlay(path):
+            bezel = media.bezels
+            game = overlays_page._current_game()
+            index = bezel.console.findData(getattr(game, 'rvdb_platform_id', ''))
+            if index >= 0:
+                bezel.console.setCurrentIndex(index)
+            bezel.load()
+            media.tabs.setCurrentWidget(bezel)
+            self.pages.show_page('RetroVault Visuals')
+            if bezel.preview_file(path):
+                bezel.apply.setFocus()
+
+        overlays_page.frame_requested.connect(preview_overlay)
         for gallery in (overlays_page, shaders_page):
             gallery.media_button.clicked.connect(browse_creators)
             gallery.media_button.show()
         self.initial_theme = media.themes.saved
-        settings_page.appearance_button.clicked.connect(lambda: self.pages.show_page("RetroVault Visuals"))
+        def go_home(page):
+            if page == 'RetroVault Visuals':
+                media.show_packs()
+            self.pages.show_page(page)
+
+        settings_page.appearance_button.clicked.connect(lambda: go_home('RetroVault Visuals'))
         settings_page.appearance_button.show()
-        movie_origin = 'Library'
+        game_origin = 'Library'
 
         def show_movie_options(game):
-            nonlocal movie_origin
-            movie_origin = 'Playlists' if self.pages.currentWidget() is playlists_page else 'Library'
+            nonlocal game_origin
+            game_origin = 'Playlists' if self.pages.currentWidget() is playlists_page else 'Library'
             media.tabs.setCurrentWidget(media.movies)
             self.pages.show_page('RetroVault Visuals')
             media.movies.show_game(game)
+        def show_display_options(game):
+            nonlocal game_origin
+            if not media.bezels.show_game(game):
+                return
+            game_origin = 'Playlists' if self.pages.currentWidget() is playlists_page else 'Library'
+            media.tabs.setCurrentWidget(media.bezels)
+            self.pages.show_page('RetroVault Visuals')
+            media.bezels.fullscreen.setFocus()
 
-        media.movies.back_requested.connect(lambda: self.pages.show_page(movie_origin))
+        media.movies.back_requested.connect(lambda: self.pages.show_page(game_origin))
+        media.bezels.back_requested.connect(lambda: self.pages.show_page(game_origin))
         for details in self._launch_status_details:
             details.movies_requested.connect(show_movie_options)
+            details.display_requested.connect(show_display_options)
+            details.artwork_requested.connect(self._open_artwork_settings)
             details.bind_movies(preferences)
             media.movies.folder_changed.connect(details.reload_movie_folders)
         settings_page.set_managed_core_request_handler(
@@ -535,6 +606,8 @@ class MainWindow(QMainWindow):
         )
         for details in self._launch_status_details:
             settings_page.managed_backend_changed.connect(details.refresh_backend)
+            settings_page.play_setup_changed.connect(
+                lambda panel=details: panel.refresh_managed_note(settings_page.managed_checks))
         settings_page.library_preferences_previewed.connect(library_page.apply_display_preferences)
         settings_page.library_preferences_applied.connect(library_page.apply_display_preferences)
 
@@ -593,62 +666,116 @@ class MainWindow(QMainWindow):
         )
 
 
-        self.sidebar = Sidebar(self.pages.show_page)
-        self.pages.currentChanged.connect(self._sync_navigation)
+        self.sidebar = Sidebar(go_home)
+        self.guide = PlayGuide(self)
+        library_page.help_requested.connect(self.guide.show_topic)
+        self.guide.navigate.connect(self._from_help)
+        self.play_setup = PlaySetup(self, library_page, systems_page, settings_page, self._launch_status_details)
+        self.finder = QuickFind(self, library_page)
+        self.sidebar.quick.clicked.connect(self.finder.begin)
         # Keep discovery cancellation, saves and the managed exit confirmation
         # on the same path as a window-manager close.
         self.sidebar.exit_requested.connect(self.close)
 
 
-        container = QWidget()
-
-        layout = QHBoxLayout()
-
-        layout.setContentsMargins(
-            0,
-            0,
-            0,
-            0,
-        )
-
-        layout.setSpacing(
-            0
-        )
-
-
-        layout.addWidget(self.sidebar)
-
-        layout.addWidget(
-            self.pages,
-            1,
-        )
-
-
-        container.setLayout(
-            layout
-        )
-
-        self.setCentralWidget(
-            container
-        )
         self.discovery_jobs = DiscoveryJobs(controller, self)
         library_page.bind_discovery_jobs(self.discovery_jobs)
         self.discovery_jobs.failed.connect(settings_page.save_status.setText)
         self.discovery_jobs.idle.connect(self._discovery_shutdown_ready)
+        self.artwork_jobs = ArtworkJobs(self, settings_page.settings_service, library_page, self.discovery_jobs)
+        self.artwork_jobs.idle.connect(self._discovery_shutdown_ready)
+        self.artwork_jobs.idle.connect(self.finder.artwork_updated)
+        self.media_downloads = MediaDownloads(self, media, preferences, self.artwork_jobs)
+        self.media_downloads.idle.connect(self._discovery_shutdown_ready)
+        media.downloads_button.show()
+        self.media_studio = MediaStudioHub(self, media, preferences)
+        from ui.pages.media_hub import bind_workspace
+        bind_workspace(self.media_studio)
+        for section, gallery, selection in (('overlay', overlays_page, overlays_page._selected_overlay_path),
+                                            ('shader', shaders_page, shaders_page._selected_shader_path)):
+            gallery.studio_button.clicked.connect(
+                lambda _, key=section, current=selection: self.media_studio.open(
+                    library_page.details.current_game if not library_page.play_bar.filtered else None,
+                    section=key, reference=current()))
+            gallery.studio_button.show()
+        media.studio_button.show()
+        systems_page.studio_button.setProperty('connected', True)
+        systems_page.studio_button.clicked.connect(
+            lambda: self.media_studio.open(platform=systems_page._platform_key(), section='art')
+            if systems_page._platform_key() else None)
+        for details in self._launch_status_details:
+            details.artwork_jobs = self.artwork_jobs
+            details.studio = self.media_studio
+            if details.play_bar is not None:
+                details.play_bar.sync()
+        for button in (library_page.toolbar.artwork_button, media.artwork_button, settings_page.artwork_options_button):
+            button.clicked.connect(lambda: ArtworkDialog(self, self.artwork_jobs).open())
+            button.show()
+        art_button = library_page.toolbar.artwork_button
+        self.artwork_jobs.progress.connect(
+            lambda current, total: art_button.setText(f'Art {100 * current // max(total, 1)}%'))
+        self.artwork_jobs.busy_changed.connect(
+            lambda busy: art_button.setText('Art 0%' if busy else 'Artwork…'))
+        self.workspaces = Workspaces(self.sidebar, self.pages)
+        self.setCentralWidget(self.workspaces)
+        self.setMinimumSize(800, 560)
+        self.workspaces.help.clicked.connect(self._help)
+        self.artwork_jobs.busy_changed.connect(self.workspaces.artwork_label)
         startup_sources = ConfigLoader().load().get('library', {}).get('sources', [])
         if rvdb_resolver is not None and any(source.get('enabled') for source in startup_sources):
-            QTimer.singleShot(0, lambda: self.discovery_jobs.request('startup'))
-        if rvdb_resolver is None or not any(source.get('enabled') for source in startup_sources):
+            QTimer.singleShot(0, self.artwork_jobs.startup)
+        if rvdb_resolver is None or (startup_sources and not any(s.get('enabled') for s in startup_sources)):
             self.pages.show_page("Settings")
+            if rvdb_resolver is not None:
+                settings_page.jump_to_section(settings_page.section_picker.findText(settings_page.library_group.title()))
+        elif not startup_sources:
+            library_page.welcome()
+            self.pages.show_page('Library')
         if rvdb_resolver is None:
             self.statusBar().showMessage("RVDB unavailable. Install a validated bundle and restart; Library scanning is disabled.")
 
-    def _sync_navigation(self, index):
-        current = self.pages.widget(index)
-        for name, page in self.pages.pages.items():
-            if page is current:
-                self.sidebar.set_active_page(name)
-                break
+    def _help(self):
+        page = self.pages.currentWidget()
+        pages = self.pages.pages
+        topic = next((key for name, key in (
+            ('Systems', 'systems'), ('Playlists', 'lists'), ('Overlays', 'frame'),
+            ('Shaders', 'frame'), ('RetroVault Visuals', 'media'),
+            ('RetroArch', 'setup'), ('Settings', 'setup'),
+        ) if pages[name] is page), 'play' if pages['Library'].all_games else 'add')
+        self.guide.show_topic(topic)
+
+    def _from_help(self, key):
+        """Use the ordinary navigation and guarded buttons, with no implicit actions."""
+        pages = self.pages.pages
+        if key in ('setup', 'folders', 'buttons', 'retroarch'):
+            self.pages.show_page('Settings')
+            settings = pages['Settings']
+            group = {'setup': settings.managed_group, 'folders': settings.library_group,
+                     'buttons': settings.controller_settings, 'retroarch': settings.runtime_group}[key]
+            settings.jump_to_section(settings.section_picker.findText(group.title()))
+        elif key == 'studio':
+            self.pages.show_page('RetroVault Visuals')
+            pages['RetroVault Visuals'].studio_button.click()
+        elif key in ('frame', 'media'):
+            self.pages.show_page('RetroVault Visuals')
+            if key == 'frame':
+                media = pages['RetroVault Visuals']
+                media.tabs.setCurrentWidget(media.bezels)
+            else:
+                pages['RetroVault Visuals'].show_packs()
+        elif key in ('systems', 'lists'):
+            self.pages.show_page('Systems' if key == 'systems' else 'Playlists')
+        else:
+            self.pages.show_page('Library')
+            library = pages['Library']
+            if key == 'add':
+                library.toolbar.bulk_import_button.click()
+            elif key == 'covers':
+                library.toolbar.artwork_button.click()
+            elif library.all_games:
+                library.toolbar.search.setFocus()
+            else:
+                library.empty_button.setFocus()
 
     def _discovery_shutdown_ready(self):
         if getattr(self, '_close_after_discovery', False):

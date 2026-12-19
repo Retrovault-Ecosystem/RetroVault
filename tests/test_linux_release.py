@@ -32,6 +32,44 @@ def test_managed_sources_are_explicit_complete_and_unlinked(tmp_path, monkeypatc
         release._application_files(tmp_path)
 
 
+def test_regular_and_trial_package_all_gui_imports_without_private_files(tmp_path, monkeypatch):
+    import scripts.linux_release as release
+    import scripts.install_desktop_trial as trial
+
+    gui = {'services/media_paks.py', 'ui/pages/media_paks.py', 'ui/widgets/media_preview.py',
+           'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg',
+           'services/emulators/play_setup.py', 'ui/widgets/play_setup.py', 'ui/library/quick_find.py',
+           'services/artwork/catalog.py', 'services/artwork/collection.py',
+           'services/artwork/download.py', 'services/artwork/shelf.py',
+           'services/media_catalog.py', 'ui/library/artwork_jobs.py',
+           'ui/library/widgets/artwork_viewer.py', 'ui/library/widgets/box_art.py',
+           'ui/pages/artwork.py', 'ui/pages/media_downloads.py',
+           'ui/widgets/media_download.py',
+           'services/retroarch/system_index.py', 'ui/widgets/system_browser.py',
+           'ui/widgets/play_guide.py', 'ui/navigation/workspaces.py', 'ui/pages/media_hub.py',
+           'services/emumovies.py', 'services/media_archive.py',
+           'ui/pages/emumovies.py', 'ui/widgets/emumovies_browser.py',
+           'ui/library/widgets/media_studio.py', 'ui/library/widgets/studio_targets.py',
+           'ui/library/widgets/studio_editors.py', 'ui/library/widgets/studio_assets.py'}
+    local = {'ui/widgets/private_notes.py', 'ui/themes/personal.png', 'ui/library/local.py'}
+    for name in gui | local | release.MANAGED_SOURCES | {
+            'app.py', 'config/retroarch.yaml', 'data/rvdb/rvdb.bundle.json', 'ui/pages/visuals_page.py'}:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{"nodes":{}}' if name == release.RVDB_PATH else name.encode())
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw: b'ui/pages/visuals_page.py\0')
+    regular, additions = release._application_files(tmp_path)
+    desktop = trial._files(tmp_path)
+    assert gui <= set(additions)
+    assert all(regular[name] == desktop[name] == name.encode() for name in gui)
+    assert not local.intersection(regular) and not local.intersection(desktop)
+    (tmp_path / 'ui/widgets/play_setup.py').unlink()
+    with pytest.raises(ValueError, match='play_setup'):
+        release._application_files(tmp_path)
+    with pytest.raises((OSError, ValueError), match='play_setup'):
+        trial._files(tmp_path)
+
+
 def test_archive_determinism_and_pin(tmp_path):
     files={'app.py':b'print("hello")\n','requirements.txt':b''}
     first=tmp_path/'a.tar.gz';second=tmp_path/'b.tar.gz'

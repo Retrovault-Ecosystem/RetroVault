@@ -1,23 +1,78 @@
+import os
 from pathlib import Path
+import re
 
-SUPPORTED_ARTWORK_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+from .collection import (Album, FORMATS, Image, LOCAL, MANAGED, ROLES,
+                         artwork_root, key_for, paint_choice)
+
+SUPPORTED_ARTWORK_EXTENSIONS = FORMATS
+
+
+def _label(value):
+    return re.sub('[^a-z0-9]', '', value.lower())
+
+
+_FOLDERS = {_label(name): role for role, name in ROLES.items()}
+_FOLDERS.update({
+    'covers': 'front', 'front': 'front', 'boxfront': 'front', 'namedboxarts': 'front',
+    'boxart': 'front', 'back': 'back', 'backcovers': 'back', 'boxback': 'back',
+    'boxspine': 'spine', 'spines': 'spine', 'fullbox': 'wrap', 'boxfull': 'wrap',
+    '3dbox': 'render', 'box3d': 'render', '3dboxes': 'render', 'boxart3d': 'render',
+    'cart': 'cart', 'cartfront': 'cart', 'cartback': 'cart_back', 'physicalmedia': 'cart',
+    'discs': 'disc', 'cd': 'disc', 'namedlogos': 'logo', 'logos': 'logo', 'logo': 'logo',
+    'namedsnaps': 'play', 'snap': 'play', 'snaps': 'play', 'screenshots': 'play',
+    'screenshotgameplay': 'play', 'screenshot': 'play', 'namedtitles': 'title',
+    'titlescreens': 'title', 'screenshottitlescreen': 'title', 'title': 'title',
+    'fanartbackground': 'background', 'banners': 'banner', 'marquees': 'marquee',
+    'flyers': 'flyer', 'posters': 'poster', 'manuals': 'manual', 'maps': 'map',
+    'miximages': 'mix', 'wheels': 'wheel', 'icons': 'icon', 'other': 'other',
+    'cabinets': 'cabinet', 'cabinet': 'cabinet', 'arcadecabinets': 'cabinet',
+    'arcadecontrolpanel': 'panel', 'controlpanels': 'panel', 'arcadepcb': 'pcb',
+    'pcb': 'pcb', 'instructioncards': 'instruction', '3dcarts': 'cart_3d',
+    'cartridge3d': 'cart_3d', '3dcartridges': 'cart_3d', '3dcartridge': 'cart_3d',
+    'boxfrontreconstructed': 'front', 'boxbackreconstructed': 'back',
+    'boxspines': 'spine', 'fullboxscans': 'wrap', 'arcademarquee': 'marquee',
+    'clearlogos': 'logo', 'advertisements': 'advert', 'cartbacks': 'cart_back',
+    'cartridges': 'cart', 'cartridgefront': 'cart', 'screenshotsgameplay': 'play',
+})
+
+
+def _aliases(path, root):
+    """Index conventional folders, numbered alternatives and explicit suffixes."""
+    stem = path.stem.casefold()
+    directories = reversed(path.relative_to(root).parts[:-1])
+    role = next((_FOLDERS[_label(p)] for p in directories if _label(p) in _FOLDERS), '')
+    yield stem, role or 'front'
+    base = re.sub(r'[-_]\d{2,3}$', '', stem)
+    if role and base != stem:
+        yield base, role
+    # A title can contain several dashes or dots. Try the longest recognized
+    # suffix first, so "R-Type - Box - Back-02" belongs to "R-Type".
+    for split in re.finditer(r'\s+-\s+|[._-]', base):
+        tag = _FOLDERS.get(_label(base[split.end():]))
+        if split.start() and tag:
+            yield base[:split.start()], tag
+            break
 
 
 class ArtworkService:
     """Resolve local Library covers, independently of runtime presentation assets."""
 
-    def __init__(self, directory=None, rvdb_resolver=None, control=None):
+    def __init__(self, directory=None, rvdb_resolver=None, control=None, *, card=None):
         self.control = control
         self.rvdb_resolver = rvdb_resolver
+        self.card = card
         self.set_directory(directory)
 
     def set_directory(self, directory):
-        self.directory = Path(directory).expanduser() if directory else None
+        self.directory = artwork_root(directory)
+        self.album = Album(directory)
         self.invalidate()
 
     def invalidate(self):
         self.cache = {}
         self._index = None
+        self._scopes = None
 
     @staticmethod
     def _identity(game):
@@ -30,59 +85,81 @@ class ArtworkService:
         if self._index is not None:
             return self._index
         index = {}
-        if self.directory is not None and self.directory.is_dir():
+        if self.directory.is_dir():
             try:
-                for path in self.directory.rglob("*"):
-                    if self.control is not None:
-                        self.control.check()
-                    if path.is_file() and path.suffix.lower() in SUPPORTED_ARTWORK_EXTENSIONS:
-                        index.setdefault(path.stem.casefold(), []).append(path)
+                for parent, names, files in os.walk(self.directory):
+                    names[:] = sorted(n for n in names if n != MANAGED)
+                    for name in sorted(files):
+                        if self.control is not None:
+                            self.control.check()
+                        path = Path(parent) / name
+                        if (path.suffix.lower() in FORMATS and not path.is_symlink()
+                                and path.is_file()):
+                            for stem, role in _aliases(path, self.directory):
+                                index.setdefault(stem, []).append((path, role))
             except OSError:
                 index = {}
         self._index = index
         return index
 
-    def _select(self, paths, game):
+    def _select(self, entries, game):
         platform_id = getattr(game, "rvdb_platform_id", "")
         platform_name = str(getattr(game, "platform", "") or "").strip().casefold()
         own_names = {platform_name} - {"", "unknown"}
-        recognized = {}
-        if self.rvdb_resolver is not None:
-            for platform in self.rvdb_resolver.platforms():
+        if self._scopes is None:
+            recognized, names = {}, {}
+            for platform in (self.rvdb_resolver.platforms() if self.rvdb_resolver else ()):
                 for name in (platform.id, platform.name, *platform.aliases):
                     recognized.setdefault(name.casefold(), set()).add(platform.id)
-                if platform.id == platform_id:
-                    own_names.update(n.casefold() for n in (platform.id, platform.name, *platform.aliases))
+                    names.setdefault(platform.id, set()).add(name.casefold())
+            self._scopes = recognized, names
+        recognized, names = self._scopes
+        own_names.update(names.get(platform_id, ()))
         scoped, unscoped = [], []
-        for path in paths:
-            if not path.is_file():
+        for path, role in entries:
+            if not path.is_file() or path.is_symlink():
                 continue
             parts = {part.casefold() for part in path.relative_to(self.directory).parts[:-1]}
             scopes = set().union(*(recognized.get(part, set()) for part in parts))
             if scopes and (not platform_id or scopes != {platform_id}):
                 continue
             if parts & own_names:
-                scoped.append(path)
+                scoped.append(Image(role, str(path)))
             else:
-                unscoped.append(path)
-        candidates = scoped or unscoped
-        return str(candidates[0]) if len(candidates) == 1 else None
+                unscoped.append(Image(role, str(path)))
+        if scoped:
+            return scoped
+        # Two unrelated, unrecognized system folders can contain the same
+        # title. An artwork-type subfolder alone is not a system distinction.
+        parents = {tuple(part.casefold() for part in Path(i.path).relative_to(self.directory).parts[:-1]
+                         if _label(part) not in _FOLDERS) for i in unscoped}
+        return unscoped if len(parents) <= 1 else []
 
     def _discover_artwork(self, game):
         rom = getattr(game, "rom", "")
         if not rom:
-            return None
+            return []
         index = self._build_index()
         matches = index.get(Path(rom).stem.casefold(), [])
-        if matches:
-            # Ambiguous exact matches must not silently fall through to another title.
-            return self._select(matches, game)
+        selected = self._select(matches, game) if matches else []
+        if matches and not selected:
+            return []
         game_id = getattr(game, "rvdb_game_id", "")
+        title = ''
         if game_id and self.rvdb_resolver is not None:
             canonical = self.rvdb_resolver.service.game(game_id)
             if canonical and getattr(game, "rvdb_platform_id", "") in canonical.platforms:
-                return self._select(index.get(canonical.name.casefold(), []), game)
-        return None
+                title = canonical.name
+        if not title and self.card is not None:
+            from services.library.game_variants import VariantClassifier
+            variant = VariantClassifier.classify(rom)
+            if variant.category.value in ('region', 'revision') and '[' not in Path(rom).stem:
+                title = VariantClassifier.canonical_title(Path(rom).stem)
+        if title and title.casefold() != Path(rom).stem.casefold():
+            exact_roles = {i.role for i in selected}
+            selected.extend(p for p in self._select(index.get(title.casefold(), []), game)
+                            if p.role not in exact_roles)
+        return selected
 
     def get_artwork(self, game):
         identity = self._identity(game)
@@ -91,20 +168,42 @@ class ArtworkService:
         explicit = getattr(game, "artwork_explicit", "")
         if current and origin != "discovered":
             explicit = current
+        personal = []
         if explicit:
             game.artwork_explicit = explicit
             path = Path(explicit).expanduser()
             if path.is_file():
-                game.artwork_origin = "explicit"
+                personal.append(Image('front', str(path), 'Selected'))
                 self.cache[identity] = str(path)
-                return str(path)
         cached = self.cache.get(identity)
-        if cached and Path(cached).is_file():
-            game.artwork_origin = "discovered"
-            return cached
-        self.cache.pop(identity, None)
-        discovered = self._discover_artwork(game)
-        game.artwork_origin = "discovered" if discovered else ""
-        if discovered:
-            self.cache[identity] = discovered
-        return discovered
+        if not personal and cached and Path(cached).is_file():
+            personal.append(Image('front', cached))
+        elif not personal:
+            self.cache.pop(identity, None)
+        personal.extend(img for img in self._discover_artwork(game)
+                        if not personal or img.path != personal[0].path)
+        key = key_for(game)
+        record, stored = None, ()
+        if key:
+            try:
+                record = self.album.read(key)
+                stored = self.album.available(record)
+            except (OSError, ValueError):
+                # A broken album must not prevent discovery or launch.
+                pass
+        # Preserve the single-picture API's ambiguity rule. The application
+        # explicitly requests a card type and can show all available faces.
+        if self.card is None and not explicit and len(personal) > 1 and not stored:
+            game.artwork_origin = ''
+            game.artwork_items = tuple(personal)
+            return None
+        return apply_record(game, personal, stored, record.choice if record else '',
+                            self.card or 'front') or None
+
+
+def apply_record(game, personal, stored, choice, card):
+    items = [p for p in personal if p.source == 'Selected']
+    items.extend(p for p in stored if p.source == 'My artwork')
+    items.extend(p for p in personal if p.source == 'Folder')
+    items.extend(p for p in stored if p.source not in LOCAL)
+    return paint_choice(game, items, choice, card)

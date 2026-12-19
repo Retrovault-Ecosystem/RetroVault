@@ -1,12 +1,23 @@
 """Narrow installed resources in place so assignments still use the original row."""
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QWidget
 
 
 class BrowserFilter(QWidget):
-    def __init__(self, listing, name):
+    def __init__(self, listing, name, empty_hint=""):
         super().__init__()
         self.listing = listing
+        self.empty_hint = empty_hint
+        # Put the hint in the empty viewport. A dummy list item would shift
+        # selection indices and could be mistaken for a usable resource.
+        self.tip = QLabel(listing.viewport())
+        self.tip.setObjectName('EmptyHint')
+        self.tip.setWordWrap(True)
+        self.tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tip.setTextFormat(Qt.TextFormat.PlainText)
+        self.tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.tip.hide()
+        listing.viewport().installEventFilter(self)
         self.edit = QLineEdit()
         self.edit.setAccessibleName(name)
         self.edit.setPlaceholderText(name + '…')
@@ -27,6 +38,11 @@ class BrowserFilter(QWidget):
         self.listing.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.listing.setVerticalScrollMode(self.listing.ScrollMode.ScrollPerPixel)
 
+    def eventFilter(self, widget, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.tip.setGeometry(widget.rect().adjusted(9, 5, -9, -5))
+        return False
+
     def refresh(self):
         needle = self.edit.text().strip().casefold()
         count = 0
@@ -44,6 +60,8 @@ class BrowserFilter(QWidget):
             self.listing.setCurrentRow(-1)
         self.result.setText((f'{count:,} shown' if count else 'No matches') if needle else '')
         self.result.setVisible(bool(needle))
+        self.tip.setText('Try a shorter name or clear the search.' if needle else self.empty_hint)
+        self.tip.setVisible(not count and bool(self.tip.text()))
         self.edit.setEnabled(self.listing.count() > 0 or bool(needle))
 
     def _show_first(self):

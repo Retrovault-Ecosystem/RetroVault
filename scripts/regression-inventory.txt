@@ -3,6 +3,7 @@ application test_adaptive_bezel_runtime
 application test_architecture_contracts
 application test_archive_scan_cache
 application test_archive_variant
+application test_artwork_collection
 application test_artwork_service
 application test_asset_organizer
 application test_asset_organizer_execution
@@ -49,6 +50,7 @@ application test_desktop_wire
 application test_desktop_worker
 application test_effective_game_presentation_recommendation
 application test_effective_presentation_resolver
+application test_emumovies
 application test_game_card_artwork
 application test_game_details_archive_variants
 application test_game_details_collections
@@ -119,7 +121,9 @@ application test_master_presentation_capabilities
 application test_master_presentation_profile
 application test_master_system_production_package
 application test_master_system_save_preparation
+application test_media_downloads
 application test_media_paks
+application test_media_studio
 application test_mega_bezel_layout
 application test_metadata_artwork_pipeline
 application test_overlay_directory_propagation
