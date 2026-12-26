@@ -11,6 +11,9 @@ def test_managed_sources_are_explicit_complete_and_unlinked(tmp_path, monkeypatc
     from services.libretro_runtime.desktop_sandbox import _MODULES
 
     required = {'services/emulators/trial_runtime.py', 'services/emulators/desktop_player.py',
+                'services/emulators/core_source.py',
+                'services/emulators/core_manager.py', 'ui/pages/core_manager.py',
+                'services/libretro_runtime/cartridge_formats.py',
                 'services/libretro_runtime/desktop_catalog.json',
                 *(f'services/libretro_runtime/{module}.py' for module in _MODULES)}
     assert required <= release.MANAGED_SOURCES
@@ -37,11 +40,32 @@ def test_regular_and_trial_package_all_gui_imports_without_private_files(tmp_pat
     import scripts.install_desktop_trial as trial
 
     gui = {'services/media_paks.py', 'ui/pages/media_paks.py', 'ui/widgets/media_preview.py',
+           'services/emulators/on_demand.py', 'services/emulators/core_source.py',
+           'services/retroarch/core_download.py',
+           'ui/widgets/core_download.py',
+           'services/emulators/core_manager.py', 'ui/pages/core_manager.py',
            'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg',
            'services/emulators/play_setup.py', 'ui/widgets/play_setup.py', 'ui/library/quick_find.py',
+           'services/library/rom_tags.py', 'services/library/import_review.py',
+           'services/library/import_files.py', 'services/library/system_files.py',
+           'services/library/media_formats.py', 'services/library/media_sets.py',
+           'services/emulators/disk_player.py', 'services/library/disk_archives.py',
+           'services/library/arcade_files.json.gz',
+           'ui/library/widgets/import_versions.py',
+           'ui/library/widgets/disk_setup.py',
            'services/artwork/catalog.py', 'services/artwork/collection.py',
            'services/artwork/download.py', 'services/artwork/shelf.py',
            'services/media_catalog.py', 'ui/library/artwork_jobs.py',
+           'services/artwork/provider_index.py', 'services/artwork/provider_types.py',
+           'services/artwork/source_pass.py', 'services/media_sources.py',
+           'services/media_borders.py', 'services/member_packs.py', 'ui/pages/media_sources.py',
+           'services/presentation/system_bezels.py',
+           'retrovault/shaders/retrovault/system-bezels/Classic.slang',
+           'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.png',
+           'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.slangp',
+           'retrovault/arcade/classic/RetroVault_Arcade_Classic.png',
+           'retrovault/arcade/classic/RetroVault_Arcade_Classic.slangp',
+           'ui/widgets/member_session.py',
            'ui/library/widgets/artwork_viewer.py', 'ui/library/widgets/box_art.py',
            'ui/pages/artwork.py', 'ui/pages/media_downloads.py',
            'ui/widgets/media_download.py',
@@ -51,7 +75,13 @@ def test_regular_and_trial_package_all_gui_imports_without_private_files(tmp_pat
            'ui/pages/emumovies.py', 'ui/widgets/emumovies_browser.py',
            'ui/library/widgets/media_studio.py', 'ui/library/widgets/studio_targets.py',
            'ui/library/widgets/studio_editors.py', 'ui/library/widgets/studio_assets.py'}
-    local = {'ui/widgets/private_notes.py', 'ui/themes/personal.png', 'ui/library/local.py'}
+    gui.update(f'services/game_catalog/{name}.py' for name in (
+        '__init__', 'build', 'store', 'library', 'browse', 'readers', 'pins',
+        'thumbnail_pins', 'platforms', 'sync', 'supplement', 'media'))
+    gui.update({'services/game_catalog/platform_names.json', 'services/game_catalog/fronts.json.gz',
+                'ui/pages/game_catalog.py'})
+    local = {'ui/widgets/private_notes.py', 'ui/themes/personal.png', 'ui/library/local.py',
+             'services/game_catalog/personal_titles.json', 'services/game_catalog/covers.sqlite'}
     for name in gui | local | release.MANAGED_SOURCES | {
             'app.py', 'config/retroarch.yaml', 'data/rvdb/rvdb.bundle.json', 'ui/pages/visuals_page.py'}:
         path = tmp_path / name

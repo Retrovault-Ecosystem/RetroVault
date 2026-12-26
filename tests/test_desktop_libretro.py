@@ -154,7 +154,8 @@ def window(manager, monkeypatch, tmp_path):
     config = tmp_path / 'XDG_CONFIG_HOME/retrovault/runtime.json'
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({
-        'library': {'sources': []}, 'retroarch': {'executable': str(tmp_path/'missing-retroarch')},
+        'library': {'sources': []}, 'retroarch': {'executable': '/usr/bin/true'},
+        'emulation': {'preferred_player': RETROARCH},
         'paths': {k: {'directory': str(tmp_path/k)} for k in ('overlays', 'shaders', 'artwork')},
     }))
     ui = main.MainWindow()

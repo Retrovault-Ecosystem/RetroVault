@@ -122,23 +122,27 @@ def valid_dimensions(width, height):
     return (0 < width <= 8192 and 0 < height <= 8192 and width * height <= 24_000_000)
 
 
+class InvalidImage(ValueError):
+    """The picture itself cannot be displayed. Storage errors remain separate."""
+
+
 def image_type(data):
     """Limit the decoder to three still formats. No SVG, plugins from paths or animations."""
     from PyQt6.QtCore import QBuffer, QIODevice
     from PyQt6.QtGui import QImageReader
     if not 32 <= len(data) <= MAX_BYTES:
-        raise ValueError('Choose a still picture up to 16 MB.')
+        raise InvalidImage('Choose a still picture up to 16 MB.')
     if data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB\x60\x82'):
         fmt = 'png'
         if b'acTL' in data[:data.find(b'IDAT')]:
-            raise ValueError('Choose a still picture.')
+            raise InvalidImage('Choose a still picture.')
     elif data.startswith(b'\xff\xd8\xff') and data.endswith(b'\xff\xd9'):
         fmt = 'jpg'
     elif (data.startswith(b'RIFF') and data[8:12] == b'WEBP'
           and int.from_bytes(data[4:8], 'little') + 8 == len(data)):
         fmt = 'webp'
     else:
-        raise ValueError('Choose a complete PNG, JPEG or WebP picture.')
+        raise InvalidImage('Choose a complete PNG, JPEG or WebP picture.')
     buffer = QBuffer()
     buffer.setData(data)
     buffer.open(QIODevice.OpenModeFlag.ReadOnly)
@@ -147,7 +151,7 @@ def image_type(data):
     size = reader.size()
     if (not valid_dimensions(size.width(), size.height()) or reader.imageCount() != 1
             or reader.read().isNull()):
-        raise ValueError('This picture is unreadable, animated or over 24 megapixels.')
+        raise InvalidImage('This picture is unreadable, animated or over 24 megapixels.')
     return fmt
 
 
@@ -311,8 +315,9 @@ def card_styles(config):
     selections = data.get('system_cards') if isinstance(data, dict) else None
     styles = {'': Options.read(config).card}
     if isinstance(selections, dict):
+        from services.game_catalog.platforms import SYSTEMS
         styles.update({k: v for k, v in selections.items()
-                       if isinstance(k, str) and k.startswith('platform.') and
+                       if isinstance(k, str) and (k in SYSTEMS or k.startswith('platform.')) and
                        isinstance(v, str) and v in CARDS})
     return styles
 
@@ -331,7 +336,11 @@ def paint_choice(game, available, choice, card):
                 break
     game.artwork_items = tuple(available)
     game.artwork_choice = choice
-    game.artwork_style = '3d' if style == '3d' and chosen and chosen.role == 'front' else ''
+    # A preferred pre-rendered box still takes precedence. When only the
+    # original front is available, use that same scan on a local 3D box.
+    # A pinned flat cover, or a real render, must never be projected twice.
+    make_box = style == '3d' or (style == 'render' and chosen and chosen.source in (BOXES, LIBRETRO))
+    game.artwork_style = '3d' if make_box and chosen and chosen.role == 'front' else ''
     game.artwork_origin = ('explicit' if chosen and chosen.source == 'Selected'
                            else 'discovered' if chosen else '')
     return chosen.path if chosen else ''

@@ -82,6 +82,11 @@ class LibraryCanonicalizer:
 
     @staticmethod
     def _source_name(game):
+        from .media_sets import media_for
+        media = media_for(game)
+        if media:
+            # The classifier strips known ROM suffixes. A disk number is not an edition.
+            return media.title + '.cue'
         rom = str(
             getattr(
                 game,
@@ -105,6 +110,14 @@ class LibraryCanonicalizer:
 
     def _classify(self, game):
         variant = self.classifier.classify(self._source_name(game))
+        from .import_files import arcade_release
+        from .game_variants import VariantCategory
+        arcade = arcade_release(game)
+        if arcade:
+            category = {'bootleg': VariantCategory.UNLICENSED, 'hack': VariantCategory.HACK,
+                        'prototype': VariantCategory.PROTOTYPE, 'location test': VariantCategory.PROTOTYPE,
+                        'clone': VariantCategory.OTHER}.get(arcade.kind, variant.category)
+            return replace(variant, canonical_title=arcade.name, category=category)
         title = edition_title(variant.canonical_title)
         if title != variant.canonical_title:
             region = variant.region
@@ -459,8 +472,12 @@ class LibraryCanonicalizer:
                     ),
                 )
 
+                from .media_sets import media_for
                 variants.append(
                     {
+                        **({'media_set': game.media_set, 'media_choices': game.media_choices}
+                           if media_for(game) else {}),
+                        "core": getattr(game, "core", ""),
                         "local_file_id": getattr(game, "local_file_id", ""),
                         "rvdb_game_id": getattr(game, "rvdb_game_id", ""),
                         "artwork": getattr(game, "artwork", ""),

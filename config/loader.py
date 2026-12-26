@@ -170,6 +170,11 @@ class ConfigLoader:
                     if not set(platforms) <= {NES, SNES}:
                         raise ValueError('The desktop trial supports NES and SNES.')
                 merged.setdefault('emulation', {})['libretro_direct_platforms'] = platforms
+                merged['emulation'].pop('libretro_core_choices', None)
+                merged['emulation'].pop('alternate_platforms', None)
+                # The trial has its own two-system player selection.
+                merged['emulation']['preferred_player'] = 'retroarch'
+                merged['emulation']['desktop_trial'] = True
             return merged
         except ValueError as exc:
             raise ValueError(f"Invalid configuration ({self.default_file}, {self.runtime_file}): {exc}") from exc

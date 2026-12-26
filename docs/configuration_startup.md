@@ -101,8 +101,11 @@ No environment-variable substitution is performed inside saved values.
 Fresh defaults contain no Library sources and no assumed core directory. Existing
 user overrides remain effective and are not rewritten during startup. Settings can
 save an empty Library or create the first source when a directory is supplied.
-The configured RetroArch executable must pass the existing validation when saving
-runtime settings; app startup itself does not require an installed emulator.
+Managed Libretro is the first choice on supported systems. RetroArch controls
+appear only when the application finds an installed player. RetroVault validates
+the executable when saving those runtime settings. A missing optional player
+does not block edits to unrelated settings or erase your previous choice.
+Browsing the game catalog requires neither an emulator nor a core.
 
 ConfigWriter locks the configuration directory while merging an update. It
 preserves unrelated keys and checks the original version again at publication.

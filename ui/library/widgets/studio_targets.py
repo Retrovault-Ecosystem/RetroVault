@@ -71,6 +71,9 @@ class TargetPicker(QFrame):
         self.pinned = (card_key(game), file_key(playing)) if self.playing else None
         if game is not None:
             platform = game.rvdb_platform_id
+            if not platform and self.playing:
+                raise ValueError('RetroVault couldn’t identify the system for this game. '
+                                 'Check the game filename and refresh the Library.')
         if platform and platform not in MOVIE_SYSTEMS:
             raise ValueError('Choose a system connected to the Library first.')
         self.scope = _combo('Apply changes to')

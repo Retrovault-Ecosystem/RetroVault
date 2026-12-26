@@ -12,6 +12,7 @@ class EmulatorSession:
         self.snes9x = snes9x if snes9x is not None else Snes9xLauncher()
         self.direct = DirectLibretroLauncher(managed_libretro)
         self._owner = None
+        self.retroarch_error = ''
         self._lock = RLock()
 
     @property
@@ -38,6 +39,7 @@ class EmulatorSession:
             if self.process_running():
                 return {'success': False, 'error': 'Another game session is running.'}
             self.clear_exited_process()
+            self.retroarch_error = ''
             # Keep ownership even when launch raises or reports a cleanup failure.
             self._owner = adapter
             return adapter.launch(request)
@@ -60,6 +62,15 @@ class EmulatorSession:
 
     def managed_libretro_can_request(self, platform_id):
         return self.direct.can_request(platform_id)
+
+    def managed_core_installed(self, platform_id):
+        return self.direct.local_installation(platform_id)
+
+    def import_managed_core(self, platform_id, path):
+        with self._lock:
+            if self.process_running():
+                raise ValueError('Stop the current game before importing a core.')
+            return self.direct.import_core(platform_id, path)
 
     def request_managed_core(self, platform_id):
         # A settings change must never replace an active session's core.
@@ -110,6 +121,8 @@ class EmulatorSession:
             for adapter in (self.retroarch, self.snes9x, self.direct):
                 adapter.clear_exited_process()
             if not self.process_running():
+                if self._owner is self.retroarch:
+                    self.retroarch_error = getattr(self.retroarch, 'retroarch_error', '')
                 self._owner = None
 
     def stop(self):

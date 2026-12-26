@@ -11,6 +11,7 @@ from ui.library.details.game_details import GameDetails
 @pytest.fixture(autouse=True)
 def _continue_without_cheats(
     monkeypatch,
+    retroarch_profile,
 ):
     """
     Legacy launch tests validate their original launch boundary,
@@ -294,6 +295,15 @@ def test_process_exit_reports_session_ended(
         "Game session ended."
     )
     assert details._launch_session_active is False
+
+
+def test_process_exit_shows_owned_retroarch_failure(app):
+    details, _ = make_details(app)
+    details._launch_session_active = True
+    details.launcher.retroarch_error = 'RetroArch closed unexpectedly (code 1). Check qsound_hle.zip.'
+    details.process_exited()
+    assert details.launch_status.text() == details.launcher.retroarch_error
+    assert not details._launch_session_active
 
 
 def test_process_exit_does_not_change_inactive_details(

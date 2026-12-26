@@ -8,7 +8,7 @@ from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import QApplication
 
 from config import ConfigLoader
-from services.emulators.models import DIRECT, GENESIS, NES, RETROARCH, SNES, SNES9X, selected_backend
+from services.emulators.models import DIRECT, DIRECT_PLATFORMS, GENESIS, NES, RETROARCH, SNES, SNES9X, selected_backend
 from ui.pages.settings_page import SettingsPage
 
 
@@ -18,7 +18,8 @@ def page(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
     app = QApplication.instance() or QApplication([])
     defaults = tmp_path / 'defaults.yaml'
-    defaults.write_text('{}')
+    defaults.write_text(json.dumps({'emulation': {'preferred_player': RETROARCH},
+                                    'retroarch': {'executable': '/usr/bin/true'}}))
     loader = ConfigLoader(default_file=defaults, runtime_file=tmp_path / 'runtime.json')
     window = SettingsPage(config_loader=loader)
     yield window
@@ -26,8 +27,8 @@ def page(tmp_path, monkeypatch):
     app.processEvents()
 
 
-def test_no_manager_keeps_defaults_and_no_downloads(page):
-    assert set(page.direct_platforms) == {NES, SNES}
+def test_no_manager_keeps_explicit_alternate_and_no_downloads(page):
+    assert set(page.direct_platforms) == set(dict(DIRECT_PLATFORMS))
     for key, core in [(NES, 'FCEUmm'), (SNES, 'Snes9x')]:
         assert core in page.direct_platforms[key].text()
         assert not page.direct_platforms[key].isChecked()
@@ -65,7 +66,7 @@ def test_only_explicit_download_and_separate_selection_change(page):
     page.set_managed_libretro_status_provider(provider)
     page.set_managed_core_request_handler(request, offer)
     page.check_direct_button.click()
-    assert {call.args[0] for call in provider.call_args_list} == {NES, SNES}
+    assert {call.args[0] for call in provider.call_args_list} == set(dict(DIRECT_PLATFORMS))
     assert 'Core missing' in page.direct_availability[SNES].text()
     assert page.core_download_buttons[NES].isHidden()
     assert not page.core_download_buttons[SNES].isHidden()

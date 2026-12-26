@@ -24,7 +24,8 @@ def test_master_system_save_roundtrip_is_separate_from_other_editions(tmp_path):
     rom = tmp_path / 'Game.sms'
     rom.write_bytes(b'controlled content fixture; never executed')
     policy = SavePolicy(tmp_path / 'managed')
-    config = {'retroarch': {'cores': {'directory': str(tmp_path)}}}
+    config = {'retroarch': {'executable': '/usr/bin/true', 'cores': {'directory': str(tmp_path)}},
+              'emulation': {'preferred_player': 'retroarch'}}
     game = SimpleNamespace(local_file_id='sms-edition', rom=str(rom), core=str(core),
                            rvdb_platform_id='platform.sega.master.system')
     assert save_context(game, config, policy).states is None

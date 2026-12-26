@@ -840,6 +840,9 @@ class PresentationStudio(QWidget, TVAdjustments):
             if not decision.available:
                 self.game_override.setText("Saved preferences retained. " + origin)
                 self.status.setText("Launch presentation unavailable: " + decision.error)
+            elif decision.authority == "system bezel":
+                self.game_override.setText("Using the RetroVault system bezel. Your other choices stay saved.")
+                self.status.setText("Preview or turn it off in Media → Bezels.")
             elif decision.authority == "production package":
                 self.game_override.setText("The qualified platform package controls launch visuals. "
                                            "Saved preferences are retained. " + origin)

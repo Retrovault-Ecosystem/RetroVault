@@ -7,6 +7,7 @@ import pytest
 
 from services.libretro_runtime import desktop_catalog as catalog
 from services.libretro_runtime.desktop_link import Cartridge, CoreStatus
+from services.emulators.models import DIRECT_PLATFORMS, GAME_GEAR, GENESIS, MASTER_SYSTEM
 
 
 NES = 'platform.nintendo.nes'
@@ -16,9 +17,12 @@ SNES = 'platform.nintendo.snes'
 @pytest.mark.parametrize('platform,core,digest,options,viewport,suffix', [
     (NES, 'fceumm', '11813e035cf5b2055025762677a1ce87424856f3784a5dbbdb51e825fa3a6e54', 43, False, '.nes'),
     (SNES, 'snes9x', '18813c58df6cba5e0879f1bcab9a67657efa1e6cf5809b510066358632c8cf4b', 38, True, '.sfc'),
+    (GENESIS, 'genesis_plus_gx', '2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38', 61, True, '.md'),
+    (MASTER_SYSTEM, 'genesis_plus_gx', '2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38', 61, True, '.sms'),
+    (GAME_GEAR, 'genesis_plus_gx', '2030675f3cff10cfe3bee81d9412121ed8f32126cf80aa2f507dce21029c9e38', 61, True, '.gg'),
 ])
 def test_catalog_carries_verified_options_with_new_edition(platform, core, digest, options, viewport, suffix):
-    assert catalog.PLATFORMS == (NES, SNES)
+    assert catalog.PLATFORMS == tuple(key for key, label in DIRECT_PLATFORMS)
     pin = catalog.entry(platform)
     assert pin.artifact.filename == core + '_libretro.so'
     assert pin.artifact.sha256 == digest
@@ -36,7 +40,7 @@ def test_catalog_carries_verified_options_with_new_edition(platform, core, diges
 
 def test_refuse_other_console_or_edited_template(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
-        catalog.entry('platform.sega.genesis')
+        catalog.entry('platform.sega.32x')
     rows = json.loads(catalog._CATALOG.read_bytes())
     rows[NES]['request']['expected_options'][0][1] = 'test change'
     substitute = tmp_path / 'edited.json'
@@ -141,3 +145,24 @@ def test_reject_symlinks_and_hardlinks(local):
     alias.symlink_to(root, target_is_directory=True)
     with pytest.raises(OSError):
         catalog.verified_core(alias, NES)
+
+def test_catalog_rechecks_each_snapshot_and_rejects_duplicate_nested_properties(tmp_path, monkeypatch):
+    original = catalog._CATALOG.read_bytes()
+    scratch = tmp_path/'definitions.json'
+    scratch.write_bytes(original)
+    monkeypatch.setattr(catalog, '_CATALOG', scratch)
+    assert catalog.entry(NES).artifact.filename == 'fceumm_libretro.so'
+    for bad, reason in (
+        (original.replace(b'"request":', b'"request": null, "request":', 1), 'Duplicate field'),
+        (original.replace(b'"platform_id":', b'"platform_id": null, "platform_id":', 1), 'Duplicate field'),
+        (b' ' * (catalog._CATALOG_BYTES + 1), 'Oversized'),
+        (b'{}', 'Unexpected'),
+        (b'[' * 5000, 'Malformed'),
+    ):
+        assert bad != original
+        scratch.write_bytes(bad)
+        with pytest.raises(ValueError, match=reason):
+            catalog.entry(NES)
+    scratch.write_bytes(original)
+    assert catalog.entry(NES).artifact.filename == 'fceumm_libretro.so'
+

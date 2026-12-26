@@ -16,7 +16,8 @@ def setup(tmp_path, monkeypatch):
     rom.write_bytes(b'content')
     core = tmp_path / 'snes9x_libretro.so'
     core.write_bytes(b'core')
-    config = {'retroarch': {'cores': {'directory': str(tmp_path)}}}
+    config = {'retroarch': {'executable': '/usr/bin/true', 'cores': {'directory': str(tmp_path)}},
+              'emulation': {'preferred_player': 'retroarch'}}
     game = SimpleNamespace(local_file_id='edition', rom=str(rom), core=str(core),
                            rvdb_platform_id='platform.nintendo.snes')
     resolver = Mock()

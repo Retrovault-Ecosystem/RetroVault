@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QListWidgetItem, Q
 from services import file_guard
 from services.artwork.collection import MAX_BYTES, image_type
 from services.emulators.models import DIRECT, RETROARCH, selected_backend
-from services.media_paks import CLASSIC
+from services.media_paks import DISPLAY_SYSTEMS
 from services.presentation.platform_policy import PlatformPresentationPolicyRegistry, PlatformPresentationPolicyState
 from services.presentation.visual_tuning import controls
 from ui.pages.media_paks import _Tab, _button, _label, _row
@@ -203,6 +203,37 @@ class Effects(_Tab, TVAdjustments):
         if current == -1 and self.field in self.studio.previews:
             self.tell('That file is no longer available. Refresh and choose another one.', True)
 
+    def preview_download(self, available):
+        """Preview only this scope's downloaded border. Save stays an explicit choice."""
+        from services.artwork.catalog import Target
+        from services.media_borders import overlay_location
+        from services.media_paks import PICTURES, overlay_picture
+
+        system = self.studio.picker.platform
+        target = None
+        if system not in PICTURES or self.scope == 'default':
+            return
+        try:
+            if 'game_overlay' in available and self.scope == 'game':
+                digest = overlay_picture(system, self.target.local_file_id)
+                if not digest:
+                    return
+                target = Target.from_game(self.target)
+            elif 'overlay' in available:
+                digest = PICTURES[system]['day'].digest
+            else:
+                return
+            _, path, _ = overlay_location(self.source.directory, system, digest, target)
+        except (OSError, ValueError) as exc:
+            self.tell(str(exc), True)
+            return
+        for i, overlay in enumerate(self.entries):
+            if overlay.ready and _paths('overlay', overlay)[0] == path:
+                with QSignalBlocker(self.listing):
+                    self.listing.setCurrentRow(i)
+                self.show_choice()
+                break
+
     def show_choice(self):
         self.stamp = None
         self.apply.setEnabled(False)
@@ -230,7 +261,7 @@ class Effects(_Tab, TVAdjustments):
                                                         Qt.TransformationMode.SmoothTransformation))
             else:
                 self.preview.setText('Image is outside the overlay folder.')
-            self.as_frame.setVisible(self.studio.picker.platform in CLASSIC and len(media) == 1 and bool(picture))
+            self.as_frame.setVisible(self.studio.picker.platform in DISPLAY_SYSTEMS and len(media) == 1 and bool(picture))
         self.apply.setEnabled(self.saved is not None and self.saved != self.stamp[0])
 
     def selected(self):

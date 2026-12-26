@@ -17,6 +17,9 @@ from time import monotonic
 
 from config.paths import data_home
 from services import file_guard, media_archive
+from services.emulators.models import (
+    ATARI_2600, GAME_GEAR, GB, GBA, GBC, MASTER_SYSTEM, N64, NDS, NEO_GEO, PSX, SG1000,
+)
 from services.artwork.collection import FORMATS, MAX_BYTES, image_type, key_for
 from services.library.canonicalization import edition_title, title_key
 from services.library.game_variants import VariantClassifier
@@ -35,6 +38,39 @@ MAX_DOWNLOAD = 4 * 1024**3
 MAX_SELECTION = 2500
 CLIPS = ('video', 'theme')
 BORDERS = ('bezel', 'overlay')
+
+# Official collection pages, never unattended file URLs. The site controls
+# membership, transfer limits, package confirmation and any choice of parts.
+MEMBER_PACKS = {
+    NES: {'front': ROOT + 'file/34-nintendo-entertainment-system-boxes-2d-pack-2409/',
+          'back': ROOT + 'file/2709-nintendo-entertainment-system-boxes-back-pack-1863/',
+          'render': BOX_PACKS[NES][1], 'cart': ROOT + 'file/1996-nintendo-nes-2d-cartridges-pack/',
+          'video': SOURCES[NES]},
+    SNES: {'render': BOX_PACKS[SNES][1], 'video': SOURCES[SNES],
+           'front': ROOT + 'file/1600-super-nintendo-entertainment-system-boxes-2d-pack-1885/'},
+    GENESIS: {'render': BOX_PACKS[GENESIS][1], 'video': SOURCES[GENESIS],
+              'front': ROOT + 'file/1744-sega-genesis-boxes-2d-pack-1308/'},
+    MASTER_SYSTEM: {'render': ROOT + 'file/2007-master-system-3d-boxes-pack/',
+                    'video': ROOT + 'file/2570-sega-master-system-video-snaps-pack-sq/'},
+    GAME_GEAR: {'render': ROOT + 'file/2530-sega-game-gear-3d-boxes-pack/',
+                'cart': ROOT + 'file/4451-sega-game-gear-2d-carts-pack/',
+                'video': ROOT + 'file/2569-sega-game-gear-video-snaps-pack-sq/'},
+    SG1000: {'front': ROOT + 'file/699-sega-sg-1000-boxes-2d-pack-95/'},
+    NEO_GEO: {'front': ROOT + 'file/3686-snk-neo-geo-aes-2d-boxes-pack/',
+              'play': ROOT + 'file/3629-snk-neo-geo-aes-gameplay-snaps-pack/'},
+    'platform.arcade': {'cabinet': ROOT + 'file/548-mame-cabinets-pack/',
+                        'video': ROOT + 'file/2214-mame-arcade-video-snaps-pack-3862/'},
+    'libretro.snk.neo.geo.cd': {'render': ROOT + 'file/4202-snk-neo-geo-cd-3d-box-pack/'},
+    GB: {'video': ROOT + 'file/2093-sq-nintendo-game-boy-video-snaps-pack/'},
+    GBC: {'video': ROOT + 'file/2476-nintendo-game-boy-color-video-snaps-pack-sq/'},
+    GBA: {'render': ROOT + 'file/750-nintendo-game-boy-advance-boxes-3d-pack-1661/',
+          'video': ROOT + 'file/2663-game-boy-advance-video-snaps-pack-sq/'},
+    N64: {'render': ROOT + 'file/4593-nintendo-64-boxes-3d-pack-402/',
+          'video': ROOT + 'file/2058-sq-nintendo-64-video-snaps-pack/'},
+    NDS: {'render': ROOT + 'file/4606-nintendo-ds-boxes-3d-pack-3151/'},
+    ATARI_2600: {'render': ROOT + 'file/604-atari-2600-3d-boxes-pack/'},
+    PSX: {'render': ROOT + 'file/2003-sony-playstation-3d-boxes-pack/'},
+}
 
 
 def catalog_url(kind, platform, role=''):
@@ -260,21 +296,30 @@ def keep_clip(data):
     return _retain(root, sha256(data).hexdigest() + '.mp4', data)
 
 
-def overlay_root(config):
+def overlay_folder(config):
     directory = config.get('paths', {}).get('overlays', {}).get('directory', '')
     if not directory or not Path(directory).expanduser().is_absolute():
         raise ValueError('Choose an overlay folder in Settings first.')
-    return Path(directory).expanduser() / 'EmuMovies'
+    return Path(directory).expanduser()
 
 
-def keep_overlay(directory, name, data):
+def overlay_root(config):
+    return overlay_folder(config) / 'EmuMovies'
+
+
+def overlay_files(name, digest):
     """Generate a plain local static overlay. Never copy third-party configuration."""
-    frame_dimensions(data)
     label = re.sub('[^A-Za-z0-9 -]', ' ', Path(name).stem)
     label = ' '.join(label.split())[:60].strip(' -') or 'Overlay'
-    stem = label + ' - ' + sha256(data).hexdigest()[:16]
+    stem = label + ' - ' + digest[:16]
     image = stem + '.png'
     config = (f'overlays = 1\noverlay0_overlay = "{image}"\n'
               'overlay0_full_screen = true\noverlay0_descs = 0\n').encode()
+    return image, stem + '.cfg', config
+
+
+def keep_overlay(directory, name, data):
+    frame_dimensions(data)
+    image, filename, config = overlay_files(name, sha256(data).hexdigest())
     _retain(directory, image, data)
-    return _retain(directory, stem + '.cfg', config)
+    return _retain(directory, filename, config)

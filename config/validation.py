@@ -59,11 +59,29 @@ def validate_config(data):
                     raise ValueError(f'{field}.type must be local.')
                 if type(source.get('enabled')) is not bool:
                     raise ValueError(f'{field}.enabled must be a boolean.')
+                if 'rom_choices' in source:
+                    choices = mapping(source['rom_choices'], f'{field}.rom_choices')
+                    for relative, members in choices.items():
+                        if (not isinstance(relative, str) or '\x00' in relative
+                                or any(p in ('', '.', '..') for p in relative.split('/'))
+                                or not isinstance(members, list)):
+                            raise ValueError(f'Invalid file in {field}.rom_choices.')
+                        if members:
+                            from services.retroarch.archive_runtime import ArchiveRuntime
+                            from services.library.media_formats import FORMATS, PLAYLISTS
+                            if (not relative.casefold().endswith(('.7z', '.zip'))
+                                    or not all(ArchiveRuntime.playable_name(m) for m in members)
+                                    or (relative.casefold().endswith('.zip') and any(
+                                        not m.casefold().endswith(tuple(FORMATS | PLAYLISTS)) for m in members))
+                                    or len(set(members)) != len(members)):
+                                raise ValueError(f'Invalid archive choices in {field}.rom_choices.')
                 if source['id'] in identities:
                     raise ValueError(f'{field}.id duplicates {source["id"]}.')
                 identities.add(source['id'])
     if 'emulation' in data:
         section = mapping(data['emulation'], 'emulation')
+        if section.get('preferred_player', 'libretro_direct') not in ('libretro_direct', 'retroarch'):
+            raise ValueError('Invalid emulation.preferred_player.')
         backend = section.get('snes_backend', 'retroarch')
         if backend not in ('retroarch', 'snes9x'):
             raise ValueError('emulation.snes_backend must be retroarch or snes9x.')
@@ -72,13 +90,23 @@ def validate_config(data):
             string(value, 'emulation.snes9x_executable')
             if '/' in value:
                 string(value, 'emulation.snes9x_executable', path=True)
-        if 'libretro_direct_platforms' in section:
+        if 'libretro_core_choices' in section:
+            from services.libretro_runtime.core_profiles import route_key
+
+            choices = mapping(section['libretro_core_choices'], 'emulation.libretro_core_choices')
+            for platform, core_id in choices.items():
+                route_key(platform, core_id)
+        for key in ('libretro_direct_platforms', 'alternate_platforms'):
+            if key not in section:
+                continue
             from services.emulators.models import DIRECT_PLATFORMS
 
             supported = {platform for platform, _ in DIRECT_PLATFORMS}
-            platforms = section['libretro_direct_platforms']
+            platforms = section[key]
             if (type(platforms) is not list or len(platforms) > len(supported)
                     or any(type(platform) is not str or platform not in supported for platform in platforms)
                     or len(set(platforms)) != len(platforms)):
-                raise ValueError('emulation.libretro_direct_platforms must list distinct NES, SNES or Sega Genesis platform IDs.')
+                raise ValueError(f'emulation.{key} must list distinct supported console IDs.')
+        if set(section.get('alternate_platforms', ())).intersection(section.get('libretro_direct_platforms', ())):
+            raise ValueError('A system cannot have two player selections.')
     return data

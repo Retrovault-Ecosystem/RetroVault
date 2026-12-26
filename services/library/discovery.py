@@ -1,6 +1,8 @@
 """Detached, cancellable Library preparation. Publication belongs to LibraryService."""
 from copy import deepcopy
 from dataclasses import dataclass
+import os
+from pathlib import Path
 from threading import Event
 from time import monotonic
 
@@ -16,9 +18,10 @@ class DiscoveryProgress:
 
 
 class DiscoveryControl:
-    def __init__(self, progress=None):
+    def __init__(self, progress=None, *, choose_import=None):
         self._cancelled = Event()
         self.progress = progress or (lambda event: None)
+        self.choose_import = choose_import
         self._seen_phases = set()
         self._last_report = 0.0
         self.counts = {}
@@ -69,10 +72,40 @@ class PreparedLibrary:
     discovered: object = None
     added_count: int = 0
     skipped_count: int = 0
+    unavailable: tuple = ()
+    import_decision: object = None
+
+
+def _reachable(sources, physical, control):
+    """Keep a missing optional root from hiding games in available folders.
+
+    A refresh must never discard an existing live row on the strength of a
+    missing directory. Only tolerate ENOENT when no row depends on that root.
+    Permission, traversal and other scan errors still abort publication.
+    """
+    available, missing = [], []
+    for source in sources:
+        control.check()
+        if not source.enabled:
+            continue
+        root = Path(os.path.abspath(os.path.expanduser(source.path)))
+        if source.type == 'local':
+            try:
+                root.stat()
+            except FileNotFoundError:
+                if any(Path(os.path.abspath(game.rom)).is_relative_to(root)
+                       for game in physical if getattr(game, 'rom', None)):
+                    raise ValueError(f'Cannot scan {source.name}. The game folder is missing.')
+                missing.append(source.name)
+                continue
+        available.append(source)
+    if missing and not available:
+        raise ValueError('No game folders available. Check the folders in Settings.')
+    return available, tuple(missing)
 
 
 def prepare_library(request, control):
-    from services.library.source_manager import SourceManager
+    from services.library.source_manager import SourceManager, rom_choices
     from services.library.library_builder import LibraryBuilder
     from services.library.bulk_import import BulkImporter
     from services.artwork.service import ArtworkService
@@ -83,12 +116,23 @@ def prepare_library(request, control):
     control.report('Scanning', 0)
     builder = LibraryBuilder(rvdb_resolver=request.resolver)
     discovered = None
+    decision = None
+    unavailable = ()
     if request.kind == 'import':
+        choices = rom_choices(request.config)
+        inventory = {} if control.choose_import is not None else None
         discovered = BulkImporter(scanner=builder.scanner).import_directory(
-            request.directory, control=control)
+            request.directory, control=control, inventory=inventory,
+            rom_choices=choices if inventory is None else None)
+        if inventory is not None:
+            from .import_review import review_import
+            discovered, decision = review_import(discovered, inventory, request.physical,
+                                                 choices, builder.scanner, control, request.config)
         incoming = list(discovered.games)
     else:
-        incoming = builder.build(SourceManager(config=request.config).sources(), control=control)
+        sources, unavailable = _reachable(SourceManager(config=request.config).sources(),
+                                          request.physical, control)
+        incoming = builder.build(sources, control=control)
     control.report('Preparing identities', 0)
     incoming, staged = request.registry.stage(
         incoming, control=control, original=request.registry_data)
@@ -111,8 +155,23 @@ def prepare_library(request, control):
     for index, game in enumerate(physical):
         control.report('Artwork', index)
         game.artwork = artwork.get_artwork(game) or ''
+    if any(not game.artwork for game in physical):
+        from services.game_catalog.library import fill_local_covers
+        fill_local_covers(physical, artwork.directory, artwork.card, control.check)
     control.report('Preparing families', 0)
     visible = LibraryCanonicalizer().canonicalize(physical)
+    if decision:
+        if (len(incoming) != len(discovered.games)
+                or location_key(request.directory) != discovered.source.path):
+            raise ValueError('The selected game files changed. Add the folder again.')
+        for game in incoming:
+            control.check()
+            item = inventory[game.rom]
+            item.check(game.rom)
+            record = staged['files'][game.local_file_id]
+            if tuple(record['signature']) != item.stamp or record['path'] != location_key(game.rom):
+                raise ValueError('A selected game changed during import. Add the folder again.')
     control.check()
     return PreparedLibrary(request, tuple(physical), tuple(visible), staged,
-                           builder.scanner.archive_scan_cache, discovered, added, skipped)
+                           builder.scanner.archive_scan_cache, discovered, added, skipped, unavailable,
+                           decision)

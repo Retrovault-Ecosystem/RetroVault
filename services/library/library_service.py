@@ -203,6 +203,10 @@ class LibraryService:
         )
 
         game.local_file_id = str(variant.get("local_file_id", "") or "")
+        game.media_set = variant.get("media_set")
+        game.media_choices = variant.get("media_choices", ())
+        if game.media_set:
+            game.core = game.media_set.core
         if "rvdb_game_id" in variant:
             game.rvdb_game_id = variant["rvdb_game_id"]
 
@@ -1117,7 +1121,15 @@ class LibraryService:
         persisted = None
         try:
             if request.kind == 'import':
-                persisted = source_store.persist_directory(request.directory)
+                decision = result.import_decision
+                if decision:
+                    persisted = source_store.persist_directory(
+                        request.directory, changes=decision.changes,
+                        expected_sources=request.config.get('library', {}).get('sources', []))
+                else:
+                    persisted = source_store.persist_directory(request.directory)
+                if persisted and 'sources' in persisted:
+                    current.setdefault('library', {})['sources'] = list(persisted['sources'])
             self.identity_registry.commit(result.registry_data)
             migrate_stores(result.registry_data['legacy_paths'], *stores)
             self.state.apply(result.physical)
@@ -1151,11 +1163,14 @@ class LibraryService:
         self._physical_games = physical
         self.games = visible
         self.sources = sources
-        warning = ''
+        missing = getattr(result, 'unavailable', ())
+        warning = (f' {len(missing)} game folder{"s" if len(missing) != 1 else ""} offline. '
+                   'Check the folders in Settings.' if missing else '')
         try:
             result.archive_cache.flush()
         except OSError as exc:
-            warning = f' Library updated; archive cache unavailable: {exc}'
+            warning += f' Library updated; archive cache unavailable: {exc}'
         return dict(games=tuple(visible), startup=request.kind == 'startup',
                     discovered=result.discovered, persisted=persisted,
+                    import_decision=result.import_decision,
                     added_count=result.added_count, skipped_count=result.skipped_count, warning=warning)

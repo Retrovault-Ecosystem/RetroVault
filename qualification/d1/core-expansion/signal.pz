@@ -1,0 +1,72 @@
+title RetroVault Signal
+author RetroVault
+realtime_interval 0.16
+norepeat_action
+
+========
+OBJECTS
+========
+
+Background
+#000000
+
+Player
+transparent
+
+First
+#ffffff
+
+Second
+#ff0000
+
+Third
+#00ff00
+
+Fourth
+#0000ff
+
+========
+LEGEND
+========
+
+P = Player and First
+
+========
+SOUNDS
+========
+
+SFX0 11406
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Player
+First, Second, Third, Fourth
+
+========
+RULES
+========
+
+[ action Player First ] -> [ Player Second ]
+[ action Player Second ] -> [ Player Third ]
+[ action Player Third ] -> [ Player Fourth ]
+[ Player ] -> SFX0
+
+==============
+WINCONDITIONS
+==============
+
+No Player
+
+========
+LEVELS
+========
+
+PPPPPPPP
+PPPPPPPP
+PPPPPPPP
+PPPPPPPP
+PPPPPPPP
+PPPPPPPP

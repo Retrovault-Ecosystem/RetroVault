@@ -119,6 +119,82 @@ def test_missing_configured_package_does_not_fall_back_to_host_install(tmp_path)
     assert str(tmp_path) in decision.error
 
 
+@pytest.mark.parametrize('core', ['mame', 'mame_libretro.so', '/opt/cores/mame_libretro.so'])
+def test_mame_sets_use_optional_visuals_without_claiming_an_arcade_package(tmp_path, core):
+    from services.presentation.platform_policy import PlatformPresentationPolicyRegistry as registry
+    from services.presentation.platform_policy import PlatformPresentationPolicyState
+
+    platform = 'platform.arcade'
+    item = game(platform, core)
+    item.rom = '/roms/cps1/willow.ZIP'
+    settings = config(tmp_path)
+    resolver = LaunchPresentationResolver(config=settings, intent_resolver=intent(settings))
+    plain = resolver.describe(item)
+    from services.presentation.system_bezels import SYSTEM_BEZELS
+    assert plain.available and plain.package is None and plain.authority == 'system bezel'
+    assert plain.selected == PresentationProfile(shader=str(SYSTEM_BEZELS[platform].preset))
+    settings['media_paks'] = {'frames': {platform: ''}}
+    assert resolver.describe(item).selected == PresentationProfile()
+    del settings['media_paks']
+    path = tmp_path / 'overlays/Willow.cfg'
+    path.parent.mkdir()
+    path.write_text('# local choice')
+    manual = PresentationResolver(
+        systems={platform: PresentationProfile(shader='/user/arcade.slangp')},
+        games={game_identity(item): PresentationProfile(overlay='retro-vault://overlays/Willow.cfg')})
+    resolver = LaunchPresentationResolver(config=settings, intent_resolver=intent(settings, manual))
+    result = resolver.describe(item)
+    assert result.available and result.authority == 'manual' and result.package is None
+    assert result.selected == PresentationProfile(overlay=str(path), shader='/user/arcade.slangp')
+    assert dict(result.sources)['overlay'] == 'game'
+    path.unlink()
+    assert not resolver.describe(item).available
+    assert registry.state_for(platform) is PlatformPresentationPolicyState.UNCONFIGURED
+    with pytest.raises(ValueError, match='not configured'):
+        CanonicalProductionPackageResolver.resolve(platform_id=platform, core_identity='mame', config=settings)
+
+
+@pytest.mark.parametrize('platform,core,rom,member', [
+    ('platform.arcade', 'fceumm', 'willow.zip', ''),
+    ('platform.arcade', 'fbneo', 'willow.zip', ''),
+    ('platform.arcade', 'fbneo', '1944.zip', ''),
+    ('platform.arcade', 'mame2003', 'willow.zip', ''),
+    ('platform.arcade', 'mame', 'willow.zip', 'chip.bin'),
+    ('platform.arcade', 'mame', 'willow.7z', ''),
+    ('platform.arcade', 'mame', '', ''),
+    ('platform.nintendo.n64', 'mupen64plus_next', 'game.zip', ''),
+])
+def test_only_an_intact_arcade_zip_with_its_supported_core_is_exempt(tmp_path, platform, core, rom, member):
+    item = game(platform, core)
+    item.rom, item.archive_member = rom, member
+    settings = config(tmp_path)
+    resolver = LaunchPresentationResolver(config=settings, intent_resolver=intent(settings))
+    assert not resolver.describe(item).available
+
+
+@pytest.mark.parametrize('platform,core', [('platform.arcade', 'mame'), ('libretro.snk.neo.geo', 'fbneo')])
+def test_system_default_preserves_filters_overlays_and_original_intent(tmp_path, platform, core):
+    from services.presentation.system_bezels import SYSTEM_BEZELS
+    item = game(platform, core)
+    item.rom = 'fixture.zip'
+    settings = config(tmp_path)
+    fallback = PresentationProfile(shader='/global.slangp', artwork='/picture.png')
+    manual = PresentationResolver(default=fallback)
+    resolver = LaunchPresentationResolver(config=settings, intent_resolver=intent(settings, manual))
+    result = resolver.describe(item)
+    assert result.authority == 'system bezel' and result.package is None
+    assert result.requested == fallback
+    assert result.selected == PresentationProfile(str(SYSTEM_BEZELS[platform].preset), artwork='/picture.png')
+    for custom in (PresentationProfile(shader='/filter.slangp'), PresentationProfile(overlay='/frame.cfg')):
+        for assignments in (dict(systems={platform: custom}), dict(games={game_identity(item): custom})):
+            manual = PresentationResolver(default=fallback, **assignments)
+            decision = LaunchPresentationResolver(config=settings, intent_resolver=intent(settings, manual)).describe(item)
+            assert decision.available and decision.authority == 'manual'
+            assert decision.selected == manual.resolve(item)
+    settings['media_paks'] = {'frames': {platform: ''}}
+    assert resolver.resolve(item) == fallback
+
+
 def test_unknown_platform_preserves_manual_semantics(tmp_path):
     requested = PresentationProfile(shader='/legacy/shader', overlay='/legacy/overlay')
     resolver = LaunchPresentationResolver(config=config(tmp_path),

@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from textwrap import indent
 import threading
 import time
 import zipfile
@@ -63,10 +64,25 @@ RVDB_PATH = 'data/rvdb/rvdb.bundle.json'
 # Never sweep the checkout for untracked modules, native cores or user data.
 # Signed v2 packages from the preceding manager predate the companion.
 _PRIOR_MANAGER = '600572830813dac1c9b055292d4fb59ddef35eb7063137400810896a34d4b401'
+_BEFORE_CORE_MANAGER = '2fcba26200b91dc483a051ff3b03a5cbb5470d3e2e813ef21b3782fc82710800'
+_BEFORE_ON_DEMAND = '3664106d89b5d529ceff01ec43155473815bafa2f4f280c68b352e3ee8abf7df'
+_BEFORE_PRIVATE_SOURCE = '1c7616f3942adc179d01ffcf0f2237682210ccc89846fcd7ff5c63ae611efd04'
+_PRIVATE_SOURCE = 'services/emulators/core_source.py'
+_ON_DEMAND_FILES = frozenset((
+    'services/emulators/on_demand.py', 'services/retroarch/core_download.py',
+    'ui/widgets/core_download.py',
+))
 _GUARD_SOURCE = 'services/file_guard.py'
+_CORE_MANAGER_FILES = frozenset((
+    'services/emulators/core_manager.py', 'ui/pages/core_manager.py',
+    'services/libretro_runtime/cartridge_formats.py',
+))
 MANAGED_SOURCES = frozenset({
     _GUARD_SOURCE,
+    _PRIVATE_SOURCE,
     'scripts/desktop_trial.py', 'services/libretro_runtime/desktop_catalog.json',
+    *_CORE_MANAGER_FILES,
+    *_ON_DEMAND_FILES,
     *(f'services/emulators/{name}.py' for name in (
         'desktop_player', 'direct_handoff', 'libretro_direct', 'managed_archive', 'managed_desktop', 'trial_runtime',
     )),
@@ -92,11 +108,12 @@ qt = QApplication([])
 if hasattr(app, 'create_window'):
     from services.emulators.desktop_player import DesktopPlayer
     from services.emulators.managed_archive import resolve_archive
-    from services.libretro_runtime.desktop_catalog import PLATFORMS, entry
+    from services.libretro_runtime import desktop_catalog
     from services.libretro_runtime.desktop_recovery import TrialLease
     from services.libretro_runtime.desktop_sandbox import _runtime
-    for platform in PLATFORMS:
-        entry(platform)
+    # Older installed versions only exposed their primary player.
+    for route in getattr(desktop_catalog, 'ROUTES', desktop_catalog.PLATFORMS):
+        desktop_catalog.entry(route)
     _runtime()
     window = app.create_window()
 else:
@@ -286,8 +303,15 @@ def check_publishable(provenance, files):
         raise ValueError('Portable RVDB pin mismatch')
     required = {'app.py', 'scripts/check_startup.py', 'scripts/linux_release.py', 'requirements.txt'}
     required.update(MANAGED_SOURCES)
-    if sha(files.get('scripts/linux_release.py', b'')) == _PRIOR_MANAGER:
+    manager = sha(files.get('scripts/linux_release.py', b''))
+    if manager == _PRIOR_MANAGER:
         required.discard(_GUARD_SOURCE)
+    if manager in (_PRIOR_MANAGER, _BEFORE_CORE_MANAGER):
+        required.difference_update(_CORE_MANAGER_FILES)
+    if manager in (_PRIOR_MANAGER, _BEFORE_CORE_MANAGER, _BEFORE_ON_DEMAND):
+        required.difference_update(_ON_DEMAND_FILES)
+    if manager in (_PRIOR_MANAGER, _BEFORE_CORE_MANAGER, _BEFORE_ON_DEMAND, _BEFORE_PRIVATE_SOURCE):
+        required.discard(_PRIVATE_SOURCE)
     if not required.issubset(files):
         raise ValueError('Incomplete version 2 application')
     for name in files:
@@ -324,12 +348,34 @@ def _application_files(repo):
     # A developer archive can be built before new GUI sources enter Git.
     # Include only these imports, never a recursive copy of untracked files.
     if 'ui/pages/visuals_page.py' in tracked:
+        required.update(f'services/game_catalog/{module}.py' for module in (
+            '__init__', 'pins', 'thumbnail_pins', 'platforms', 'readers', 'media', 'build',
+            'supplement', 'store', 'sync', 'library', 'browse'))
+        required.update({'ui/pages/game_catalog.py', 'services/game_catalog/platform_names.json',
+                         'services/game_catalog/fronts.json.gz'})
         required.update({'services/media_paks.py', 'ui/pages/media_paks.py', 'ui/widgets/media_preview.py',
                          'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg',
                          'services/emulators/play_setup.py', 'ui/widgets/play_setup.py', 'ui/library/quick_find.py',
+                         'services/library/rom_tags.py', 'services/library/import_review.py',
+                         'services/library/import_files.py', 'services/library/system_files.py',
+                         'services/library/media_formats.py', 'services/library/media_sets.py',
+                         'services/emulators/disk_player.py', 'services/library/disk_archives.py',
+                         'services/library/arcade_files.json.gz',
+                         'ui/library/widgets/import_versions.py',
+                         'ui/library/widgets/disk_setup.py',
                          'services/artwork/catalog.py', 'services/artwork/collection.py',
                          'services/artwork/download.py', 'services/artwork/shelf.py',
                          'services/media_catalog.py', 'ui/library/artwork_jobs.py',
+                         'services/artwork/provider_index.py', 'services/artwork/provider_types.py',
+                         'services/artwork/source_pass.py', 'services/media_sources.py',
+                         'services/media_borders.py', 'services/member_packs.py', 'ui/pages/media_sources.py',
+                         'services/presentation/system_bezels.py',
+                         'retrovault/shaders/retrovault/system-bezels/Classic.slang',
+                         'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.png',
+                         'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.slangp',
+                         'retrovault/arcade/classic/RetroVault_Arcade_Classic.png',
+                         'retrovault/arcade/classic/RetroVault_Arcade_Classic.slangp',
+                         'ui/widgets/member_session.py',
                          'ui/library/widgets/artwork_viewer.py', 'ui/library/widgets/box_art.py',
                          'ui/pages/artwork.py', 'ui/pages/media_downloads.py',
                          'ui/widgets/media_download.py',
@@ -639,6 +685,16 @@ def _run_step(label, command, *, cwd, env, timeout, anchors=None):
                 cwd = f'/proc/self/fd/{folder.fd}'
                 env = {key: value.replace(str(scratch.path), f'/proc/self/fd/{scratch.fd}', 1)
                        if value.startswith(str(scratch.path)) else value for key, value in env.items()}
+                if command[-1] == _WINDOW_CHECK and folder.info('services') is not None:
+                    # Bind the exact inherited scratch descriptor in this one
+                    # subprocess. Older candidates use their original guard.
+                    with folder.child('services') as modules:
+                        if modules.info('file_guard.py') is not None:
+                            command[-1] = (
+                                'from services import file_guard as _profile_guard\n'
+                                'from contextlib import nullcontext as _empty\n'
+                                f'with getattr(_profile_guard, "installer_profile", _empty)({scratch.fd}):\n'
+                                + indent(_WINDOW_CHECK, '    '))
                 options.update(executable=sys.executable, pass_fds=(folder.fd, scratch.fd))
             process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        start_new_session=True, **options)

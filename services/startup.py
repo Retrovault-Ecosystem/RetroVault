@@ -2,7 +2,6 @@
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-import shutil
 
 from config import ConfigLoader
 from config.paths import RVDB_BUNDLE, config_home, cache_home
@@ -49,23 +48,25 @@ def check_startup(loader=None, bundle_path=None):
         except ValueError as exc:
             report.warnings.append(f'Selected SNES standalone backend unavailable: {exc}')
     retroarch = report.config.get('retroarch', {})
-    managed_selected = bool(report.config.get('emulation', {}).get('libretro_direct_platforms'))
-    executable = os.path.expanduser(retroarch.get('executable', ''))
-    resolved = shutil.which(executable) if executable else None
-    report.paths['executable'] = resolved or executable
+    from services.emulators.models import DIRECT, preferred_player
+    from services.retroarch.discovery import retroarch_executable
+    resolved = retroarch_executable(report.config)
+    report.paths['executable'] = resolved or ''
+    managed_selected = preferred_player(report.config) == DIRECT
     if not resolved:
-        report.warnings.append('RetroArch is unavailable for games that use that backend.' if managed_selected else
-                               'RetroArch executable is unavailable; configure it in Settings before launching.')
+        return report
+    optional = managed_selected and not report.config.get('emulation', {}).get('alternate_platforms')
     cores = retroarch.get('cores', {}).get('directory', '')
-    if not cores or not Path(cores).expanduser().is_dir():
+    if not optional and (not cores or not Path(cores).expanduser().is_dir()):
         report.warnings.append('The RetroArch core directory is unavailable.' if managed_selected else
                                'Core directory is unavailable; configure it in Settings before launching.')
     try:
         primary = PrimaryConfigRuntime().discover_source(retroarch.get('primary_config') or None)
         report.paths['primary_config'] = str(primary) if primary else ''
-        if primary is None:
+        if primary is None and not optional:
             report.warnings.append('No primary configuration found for games that use RetroArch.' if managed_selected else
                                    'No RetroArch primary configuration found; select one in Settings before production launch.')
     except (OSError, ValueError) as exc:
-        report.warnings.append(str(exc))
+        if not optional:
+            report.warnings.append(str(exc))
     return report

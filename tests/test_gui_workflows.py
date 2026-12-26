@@ -187,7 +187,8 @@ def test_local_setup_checks_only_the_requested_backend_and_matching_core(tmp_pat
     snes, nes = map(target, library)
     config = {'retroarch': {'executable': str(tmp_path / 'absent'), 'cores': {'directory': str(tmp_path)}}}
     issues = inspect_setup([nes, snes, nes], config, {})
-    assert len(issues) == 2 and all(i.summary == 'RetroArch needed' for i in issues.values())
+    assert len(issues) == 2 and all(i.backend == DIRECT and 'RetroArch' not in i.help for i in issues.values())
+    config['emulation'] = {'preferred_player': RETROARCH}
     config['retroarch']['executable'] = '/usr/bin/true'
     (tmp_path / 'other_libretro.so').write_bytes(b'inert')
     (tmp_path / 'snes9x_libretro.so').write_bytes(b'inert')
@@ -234,7 +235,8 @@ def test_setup_notices_follow_imported_system_and_never_launch_or_download(deskt
     launch, download = Mock(), Mock()
     monkeypatch.setattr(lib.details.launch_controller, 'launch', launch)
     monkeypatch.setattr(settings, '_request_core', download)
-    config = {'retroarch': {'executable': ''}, 'emulation': {}}
+    config = {'retroarch': {'executable': '/usr/bin/true', 'cores': {'directory': ''}},
+              'emulation': {'preferred_player': RETROARCH}}
     monkeypatch.setattr(settings.config_loader, 'load', lambda: config)
     monkeypatch.setattr(lib.details.launch_controller.config_loader, 'load', lambda: config)
     ui.pages.show_page('Library')
@@ -251,7 +253,7 @@ def test_setup_notices_follow_imported_system_and_never_launch_or_download(deskt
     ui.window.finder.reject()
     notice = lib.play_bar.notice
     assert notice.isVisible() and notice.issue.backend == RETROARCH
-    assert 'Install RetroArch' in notice.message.text()
+    assert 'FCEUmm' in notice.message.text()
     notice.open.click()
     assert settings.isVisible() and settings.runtime_group.visibleRegion().rectCount()
     ui.pages.show_page('Systems')
@@ -384,12 +386,13 @@ def test_each_workspace_opens_complete_views_with_one_centered_help_button(deskt
     packs = 'RetroVault Visuals'
     views = {
         'Library': [('Games', lib), ('Systems', ui.pages.pages['Systems']),
-                    ('Playlists', ui.pages.pages['Playlists'])],
+                    ('Playlists', ui.pages.pages['Playlists']), ('Catalog', ui.pages.pages['Catalog'])],
         packs: [('Media Packs', ui.media.packs), ('Artwork', ui.media.artwork), ('Themes', ui.media.themes),
                 ('Bezels', ui.media.bezels), ('Overlays', ui.pages.pages['Overlays']),
                 ('Filters', ui.pages.pages['Shaders']), ('Videos', ui.media.movies),
                 ('Sounds', ui.media.sounds), ('Creators', ui.media.creators)],
-        'Settings': [('Settings', settings), ('RetroArch Cores', ui.pages.pages['RetroArch'])],
+        'Settings': [('Settings', settings), ('Core Manager', ui.pages.pages['Core Manager']),
+                     ('RetroArch Cores', ui.pages.pages['RetroArch'])],
     }
     assert list(shell.tabs) == list(ui.sidebar.buttons) == list(views)
     assert shell.help.accessibleName() == 'How do I…?' and not ui.sidebar.isAncestorOf(shell.help)
@@ -765,9 +768,9 @@ def test_all_help_topics_navigate_without_side_effects(desktop, monkeypatch):
     launch = Mock()
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', pick)
     monkeypatch.setattr(ui.library.details.launch_controller, 'launch', launch)
-    destinations = {'play': 'Library', 'add': 'Library', 'save': 'Library', 'state': 'Library',
-                    'setup': 'Settings', 'buttons': 'Settings', 'folders': 'Settings',
-                    'covers': 'Library', 'systems': 'Systems', 'lists': 'Playlists',
+    destinations = {'play': 'Library', 'add': 'Library', 'save': 'Library', 'state': 'Library', 'disks': 'Library',
+                    'setup': 'Settings', 'buttons': 'Settings', 'folders': 'Settings', 'cores': 'Core Manager',
+                    'covers': 'Library', 'systems': 'Systems', 'lists': 'Playlists', 'catalog': 'Catalog',
                     'media': 'RetroVault Visuals', 'frame': 'RetroVault Visuals', 'studio': 'RetroVault Visuals'}
     assert set(TOPICS) == set(destinations)
     for topic, page in destinations.items():

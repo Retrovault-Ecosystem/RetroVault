@@ -66,6 +66,13 @@ class CoreClock:
         self.primed = False
         self.start_at = self.audio_started_at = self.sink_free = None
         self.buttons = 0
+        self._track_vi = (getattr(getattr(request, 'selected_core', None), 'filename', None)
+                          in ('parallel_n64_libretro.so', 'hatarib_libretro.so', 'hatari_libretro.so'))
+        self.stick_enabled = getattr(request, 'platform_id', None) == 'platform.nintendo.n64'
+        self._analog_pad = (0, (0, 0))
+        self.touch_enabled = getattr(request, 'platform_id', None) == 'platform.nintendo.ds'
+        self._touch_lock = Lock()
+        self._pending_touch = []
         self._applied_buttons = 0
         self._cancel = Event()
         self._cancel_at = None
@@ -96,10 +103,37 @@ class CoreClock:
         with self._dispatch:
             return not self._cancel.is_set()
 
+    def queue_stick(self, buttons, axes):
+        if (not self.stick_enabled or type(buttons) is not int or not 0 <= buttons <= 65535
+                or type(axes) is not list or len(axes) != 2
+                or any(type(n) is not int or not -32768 <= n <= 32767 for n in axes)):
+            raise ValueError('Invalid analog input')
+        # One immutable snapshot prevents mixing the stick from one
+        # desktop tick with buttons from a different tick.
+        self._analog_pad = buttons, tuple(axes)
+
+    def queue_touch(self, point):
+        if not self.touch_enabled or (point is not None and (
+                type(point) is not list or len(point) != 2
+                or any(type(v) is not int for v in point)
+                or not (0 <= point[0] < 256 and 0 <= point[1] < 192))):
+            raise ValueError('Unexpected stylus input')
+        with self._touch_lock:
+            pending = self._pending_touch
+            # Preserve both edges of a tap between native polls. Consecutive
+            # drag updates need only the latest position before a frame.
+            if pending and (point is None) == (pending[-1] is None):
+                pending.pop()
+            if len(pending) >= 8:
+                raise ValueError('Too many stylus transitions')
+            pending.append(None if point is None else tuple(point))
+
     def _produce(self, core):
         if not self._claim():
             return False
         buttons = self.buttons
+        if self.stick_enabled:
+            buttons, core.input.stick = self._analog_pad
         changes = buttons ^ self._applied_buttons
         while changes:
             button = (changes & -changes).bit_length() - 1
@@ -107,6 +141,10 @@ class CoreClock:
             core.input.set_button(button, bool(buttons & mask))
             changes ^= mask
         self._applied_buttons = buttons
+        if self.touch_enabled:
+            with self._touch_lock:
+                if self._pending_touch:
+                    core.input.touch = self._pending_touch.pop(0)
         core.run_frame()
         if self.observations is not None:
             self.observations.frame(core, self)
@@ -205,6 +243,9 @@ class CoreClock:
             if self._cancel.wait(0.002):
                 return 'STOPPED'
             check_startup()
+        if self._track_vi:
+            fps = core.av.timing.fps
+            period, reserve = 1.0 / fps, 8 * math.ceil(48000 / fps)
         next_frame = self.audio_started_at + period
         trace = self.observations
         while True:
@@ -243,6 +284,11 @@ class CoreClock:
                     if self._cancel.is_set():
                         return self._end_play(core, next_frame, period, reserve, deadline)
                     return 'STOPPED'
+                if self._track_vi and fps != core.av.timing.fps:
+                    # The session has already verified the new scan rate.
+                    # Stay anchored to the last target, never to wall time.
+                    fps = core.av.timing.fps
+                    period, reserve = 1.0 / fps, 8 * math.ceil(48000 / fps)
                 next_frame += period
                 self._check_lateness(time.monotonic() - next_frame, period, 'after-frame', core, reserve)
             if trace is not None:

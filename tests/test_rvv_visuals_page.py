@@ -586,8 +586,7 @@ def test_main_window_registers_separate_retro_vault_visuals_page():
     )
 
     assert (
-        'self.pages.add_page(\n'
-        '            "Overlays",'
+        "self.pages.add_page('Overlays', overlays_page)"
         in source
     )
 
@@ -946,6 +945,7 @@ def test_main_window_injects_shared_assignment_context_into_visuals_page():
 
     assert (
         "NativeVisualsPage(\n"
+        "                has_retroarch=settings_page.has_retroarch,\n"
         "                presentation_resolver_provider=presentation_composition_factory.build_launch,\n"
         "                presentation_store=("
         in source

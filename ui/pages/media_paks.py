@@ -10,9 +10,13 @@ from PyQt6.QtWidgets import (
 )
 
 from services.media_paks import (
-    CLASSIC, CONSOLES, MOVIE_SYSTEMS, PICTURES, SNES, SOURCES, MediaPreferences, clip_names, display_editions, frame_data, frame_id,
+    BEZEL_SYSTEMS,
+    CLASSIC, CONSOLES, DISPLAY_SYSTEMS, MOVIE_SYSTEMS, PICTURES, SNES, SOURCES, MediaPreferences,
+    clip_names, display_editions, frame_data, frame_id, installed_bezel,
     game_display, movie_folder, movie_override, read_local_frame, start_fullscreen, theme_id, THEME_FRAMES,
 )
+from services.media_borders import console_picture
+from services.presentation.system_bezels import ARCADE, SYSTEM_BEZELS
 from ui.theme import apply_theme
 from ui.themes import PALETTES, Palette
 from ui.widgets.frame_download import FrameDownload
@@ -138,6 +142,7 @@ class _Tab(QScrollArea):
         self.body.setSpacing(12)
         self.heading = QHBoxLayout()
         title = _label(heading, 'PakTitle')
+        self.title = title
         title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.heading.addWidget(title, 1)
         self.body.addLayout(self.heading)
@@ -252,8 +257,8 @@ class Bezels(_Tab):
     back_requested = pyqtSignal()
 
     def __init__(self):
-        super().__init__('Game bezels',
-                         'A bezel fills the space around the game. Choose a frame for NES or SNES with Managed Libretro.')
+        super().__init__('System Bezels',
+                         'Choose a border for the screen. Preview it here or try it full screen before saving.')
         self.preferences = None
         self.set_frame = None
         self.set_fullscreen = None
@@ -276,21 +281,15 @@ class Bezels(_Tab):
         row.addWidget(self.back)
         self.body.addWidget(self.edition_bar)
         self.console = QComboBox()
-        self.console.setAccessibleName('Console for the desktop frame')
-        for key in CLASSIC:
-            self.console.addItem(CONSOLES[key], key)
+        self.console.setAccessibleName('System for the bezel')
+        self.console.setMaxVisibleItems(12)
+        self.console.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.console.setMinimumContentsLength(14)
+        for key, name in BEZEL_SYSTEMS.items():
+            self.console.addItem(name, key)
         self.mode = QComboBox()
         self.mode.setAccessibleName('Bezel style')
-        self.mode.addItem('No frame', '')
-        self.mode.addItem('RetroVault Classic', 'classic')
-        self.mode.addItem('My picture', 'local')
-        self.mode.addItem('Duimon · Day', 'day')
-        self.mode.addItem('Duimon · Night', 'night')
-        for code, theme in THEME_FRAMES.items():
-            self.mode.addItem('Skyline · ' + PALETTES[theme].name, code)
-        for code, label in (('alt_day', 'Alt day'), ('alt_night', 'Alt night'),
-                            ('jp_day', 'Japan day'), ('jp_night', 'Japan night')):
-            self.mode.addItem('Duimon · ' + label, code)
+        self._modes(self.console.currentData())
         self.mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.mode.setMinimumContentsLength(15)
         self.choose = _button('Choose file…', 'Preview a local PNG or the single image in an overlay setup file. '
@@ -317,8 +316,14 @@ class Bezels(_Tab):
                         'F10 hides or shows your chosen frame for this session.')
         keys.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         keys.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        _row(self.body, self.fullscreen, self.expand, keys)
+        self.keys = keys
+        self.vertical = MediaCheck('Preview a vertical game')
+        self.vertical.setObjectName('MediaCheck')
+        self.vertical.setToolTip('Try the tall Arcade layout here. Games choose their own orientation when you play.')
+        self.vertical.hide()
+        _row(self.body, self.fullscreen, self.expand, self.vertical, keys)
         self.preview = FramePreview()
+        self.vertical.toggled.connect(self.preview.set_portrait)
         self.preview.setMinimumHeight(142)
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.body.addWidget(self.preview, 1)
@@ -335,6 +340,38 @@ class Bezels(_Tab):
         self.downloaded = None
         self.saved = ''
         self.render()
+
+    def _modes(self, key):
+        self.console.setToolTip(self.console.currentText())
+        self.installed = ''
+        self.install_error = ''
+        if self.edition:
+            try:
+                self.installed = installed_bezel(key, self.edition)
+            except (ValueError, OSError) as exc:
+                self.install_error = str(exc)
+        with QSignalBlocker(self.mode):
+            self.mode.clear()
+            if key in SYSTEM_BEZELS:
+                self.mode.addItem('RetroVault Classic', 'classic')
+                self.mode.addItem('Off', '')
+                return
+            self.mode.addItem('No frame', '')
+            if self.installed:
+                self.mode.addItem('Game bezel · Downloaded', 'game')
+            if key in CLASSIC:
+                self.mode.addItem('RetroVault Classic', 'classic')
+            self.mode.addItem('My picture', 'local')
+            pictures = PICTURES.get(key, {})
+            for code, label in (('day', 'Day'), ('night', 'Night')):
+                if code in pictures:
+                    self.mode.addItem('Duimon · ' + label, code)
+            for code, theme in THEME_FRAMES.items():
+                self.mode.addItem('Skyline · ' + PALETTES[theme].name, code)
+            for code, label in (('alt_day', 'Alt day'), ('alt_night', 'Alt night'),
+                                ('jp_day', 'Japan day'), ('jp_night', 'Japan night')):
+                if code in pictures:
+                    self.mode.addItem('Duimon · ' + label, code)
 
     def show_game(self, game):
         """Freeze the selected Library files. Never guess an edition from the title."""
@@ -375,14 +412,19 @@ class Bezels(_Tab):
         self.tell('This game now follows the console settings.')
 
     def _scope(self, customized=False):
+        self.title.setText('Game Bezels' if self.edition else 'System Bezels')
         self.use_defaults.setEnabled(customized)
+        if self.console.currentData() in SYSTEM_BEZELS:
+            self.scope_note.setText('Filters and overlays you chose for a game or system take priority.')
+            self.apply.setToolTip('Change the default border for this system. Your filters and overlays stay saved.')
+            self.apply.setAccessibleDescription(self.apply.toolTip())
+            return
         if self.edition:
             text = ('Only this archive, including the versions inside it. '
                     if self.editions.currentText().lower().endswith('.7z') else 'Only this game file. ')
             text += 'Custom display settings saved.' if customized else 'Currently using the console defaults.'
         else:
-            text = ('For Managed Libretro on this console. Change a single game in Game info. '
-                    'For RetroArch, choose Overlays.')
+            text = 'For Managed Libretro on this console. Change a single game in Game info.'
         self.scope_note.setText(text)
         scope = 'this game file' if self.edition else 'this console'
         for button, tip in (
@@ -398,7 +440,13 @@ class Bezels(_Tab):
         self.downloaded = None
         self.saved = ''
         key = self.console.currentData()
-        error = ''
+        self._modes(key)
+        builtin = key in SYSTEM_BEZELS
+        self.fullscreen.setVisible(not builtin)
+        self.keys.setVisible(not builtin)
+        self.vertical.setVisible(key == ARCADE)
+        self.vertical.setChecked(False)
+        error = self.install_error
         self._scope()
         self.fullscreen.setChecked(False)
         self.fullscreen.setEnabled(False)
@@ -415,21 +463,23 @@ class Bezels(_Tab):
                     if display.fullscreen is not None:
                         fullscreen = display.fullscreen
                 self.fullscreen.setChecked(fullscreen)
-                self.fullscreen.setEnabled(callable(self.set_fullscreen))
+                self.fullscreen.setEnabled(not builtin and callable(self.set_fullscreen))
             except (OSError, ValueError) as exc:
                 error = f'Could not read your frame choice. {exc}'
-        style = next((name for name, picture in PICTURES[key].items() if picture.digest == self.saved),
+        style = next((name for name, picture in PICTURES.get(key, {}).items() if picture.digest == self.saved),
                      self.saved if self.saved in ('', 'classic', *THEME_FRAMES) else 'local')
-        self.mode.blockSignals(True)
-        self.mode.setCurrentIndex(self.mode.findData(style))
-        self.mode.blockSignals(False)
+        if self.installed and self.saved == self.installed:
+            style = 'game'
+        with QSignalBlocker(self.mode):
+            self.mode.setCurrentIndex(max(0, self.mode.findData(style)))
         self.render()
         if error:
             self.tell(error, True)
 
     def show_preview(self):
         if self.preview.frame is not None or not self.mode.currentData():
-            preview = FullScreenPreview(self, self.console.currentText(), self.preview.frame)
+            preview = FullScreenPreview(self, self.console.currentText(), self.preview.frame,
+                                        portrait=self.preview.portrait)
             preview.showFullScreen()
 
     def save_fullscreen(self, enabled):
@@ -445,7 +495,7 @@ class Bezels(_Tab):
         else:
             self.set_fullscreen(key, enabled)
         mode = 'in full screen' if enabled else 'in a window'
-        game = 'This game' if self.edition else f'Your next {CONSOLES[key]} game'
+        game = 'This game' if self.edition else f'Your next {DISPLAY_SYSTEMS[key]} game'
         self.tell(f'{game} will start {mode} in Managed Libretro.')
 
     def download_picture(self):
@@ -454,7 +504,11 @@ class Bezels(_Tab):
             self.tell('Download canceled. Your current frame is unchanged.')
             return
         key, style = self.console.currentData(), self.mode.currentData()
-        if style not in PICTURES[key] or self.preview.frame is not None:
+        if style not in PICTURES.get(key, {}) or self.preview.frame is not None:
+            return
+        # Recheck on click. Another Studio window may have just added the picture.
+        self.render()
+        if self.preview.frame is not None or self.download.isHidden():
             return
         self.pending = key, style
         self.download.setText('Cancel download')
@@ -495,6 +549,9 @@ class Bezels(_Tab):
         self.preview_file(path)
 
     def preview_file(self, path):
+        if self.console.currentData() in SYSTEM_BEZELS:
+            self.tell('Choose the built-in bezel here. For a custom border, choose Overlays in Media Studio.')
+            return False
         try:
             data = read_local_frame(path)
             ready = Bezel(data)
@@ -513,8 +570,9 @@ class Bezels(_Tab):
         self.pending = None
         key, mode = self.console.currentData(), self.mode.currentData()
         self.mode.setToolTip(self.mode.currentText())
-        picture = PICTURES[key].get(mode)
-        self.choose.setVisible(not picture)
+        picture = PICTURES.get(key, {}).get(mode)
+        builtin = key in SYSTEM_BEZELS
+        self.choose.setVisible(not builtin and not picture and mode != 'game')
         self.source.setVisible(bool(picture))
         self.download.hide()
         if self.downloaded and self.downloaded[0] != (key, mode):
@@ -525,6 +583,16 @@ class Bezels(_Tab):
             if mode == 'classic':
                 frame = Bezel.saved(key, mode)
                 label = 'Included with RetroVault. Nothing to download.'
+                if builtin:
+                    label = SYSTEM_BEZELS[key].design + '  ·  Built in  ·  ' + (
+                        'Preview only' if changed else 'System default')
+            elif mode == 'game':
+                if not self.installed or installed_bezel(key, self.edition) != self.installed:
+                    raise ValueError('The downloaded bezel changed. Reopen this game.')
+                frame = Bezel.saved(key, self.installed)
+                changed = self.saved != self.installed
+                label = ('The Bezel Project  ·  Saved on this computer. '
+                         + ('Choose Use this frame to apply it to this game.' if changed else 'In use for this game.'))
             elif mode in THEME_FRAMES:
                 frame = Bezel.saved(key, mode)
                 label = 'An original RetroVault landscape. Nothing to download. Game colors stay the same.'
@@ -539,9 +607,9 @@ class Bezels(_Tab):
                     if needs_copy:
                         data = self.downloaded[1]
                     else:
-                        data, _ = frame_data(key, picture.digest)
+                        data = console_picture(key, mode, self.preferences.config() if self.preferences else None)
                 except FileNotFoundError:
-                    label += (f'Download one {CONSOLES[key]} picture from GitHub to preview it. '
+                    label += (f'Download one {DISPLAY_SYSTEMS[key]} picture from GitHub to preview it. '
                               'No games, filters or software.')
                     tip = f'{label} The picture is {picture.size:,} bytes. Choose Use this frame to keep it.'
                     self.download.setToolTip(tip)
@@ -553,8 +621,10 @@ class Bezels(_Tab):
                     frame = Bezel(data)
                     self.downloaded = (key, mode), data
                     changed = self.saved != picture.digest or needs_copy
-                    label += ('Choose Use this frame to keep it.' if changed
-                              else 'Saved on this computer.')
+                    if not needs_copy:
+                        label += 'Saved on this computer. '
+                    if changed:
+                        label += 'Choose Use this frame to keep it.' if needs_copy else 'Choose Use this frame to apply it.'
             elif mode == 'local':
                 if self.local:
                     data, frame, name = self.local
@@ -566,12 +636,17 @@ class Bezels(_Tab):
                 else:
                     label = 'Choose a PNG picture with a clear center or a setup file (.cfg) for one picture.'
                     changed = False
+            elif builtin:
+                label = 'Use your saved display settings without the built-in border.'
             else:
                 label = 'Play at the usual size without a surrounding picture.'
         except (OSError, ValueError) as exc:
             self.tell(f'The saved frame is unavailable. {exc}', True)
             label, changed = 'Play without a frame or choose another picture.', False
-        self.apply.setText('Remove frame' if not mode else 'Use this frame')
+        if builtin:
+            self.apply.setText('Use system bezel' if mode else 'Turn off bezel')
+        else:
+            self.apply.setText('Remove frame' if not mode else 'Use this frame')
         self.apply.setEnabled(changed and self.preferences is not None)
         self.expand.setEnabled(frame is not None or not mode)
         self.detail.setText(label)
@@ -580,7 +655,16 @@ class Bezels(_Tab):
 
     def save(self):
         key, choice = self.console.currentData(), self.mode.currentData()
-        if choice in PICTURES[key]:
+        if choice == 'game':
+            try:
+                if (not self.edition or not self.installed or self.preview.frame is None
+                        or installed_bezel(key, self.edition) != self.installed):
+                    raise ValueError('The downloaded bezel changed. Reopen this game.')
+                choice, _ = frame_data(key, self.installed)
+            except (OSError, ValueError) as exc:
+                self.tell(str(exc), True)
+                return
+        if choice in PICTURES.get(key, {}):
             if not self.downloaded or self.downloaded[0] != (key, choice) or self.preview.frame is None:
                 return
             choice = self.downloaded[1]
@@ -593,6 +677,10 @@ class Bezels(_Tab):
         except (OSError, ValueError) as exc:
             self.tell(f'Could not save this frame. {exc}', True)
             return
+        if key in SYSTEM_BEZELS:
+            self.render()
+            self.tell(f'Saved for your next {BEZEL_SYSTEMS[key]} game.')
+            return
         if self.edition:
             self._scope(True)
         elif self.set_frame:
@@ -600,20 +688,20 @@ class Bezels(_Tab):
         self.local = self.downloaded = None
         self.render()
         self.tell('Saved for this game in Managed Libretro.' if self.edition else
-                  f'Saved for the next {CONSOLES[key]} game in Managed Libretro.')
+                  f'Saved for the next {DISPLAY_SYSTEMS[key]} game in Managed Libretro.')
 
 
 class Overlays(_Tab):
     open_page = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self, *, has_retroarch=True):
         super().__init__('Featured creators',
                          'Explore the original collections. Links marked ↗ open in your browser. Check each creator’s terms before using their work.')
         providers = (
             ('orionsangel', 'Orionsangel', 'Game-themed frames',
              'Console art and arcade scenes. A picture with a clear center works as a bezel.'),
             ('duimon_frames', 'Duimon', 'Standalone frames',
-             'Console and TV frames, including Sega Genesis. NES and SNES frames are also available in Bezels.'),
+             'Console and TV frames. The NES, SNES and Sega Genesis originals are also available in Bezels.'),
             ('duimon', 'Duimon', 'Mega Bezel themes',
              'Add reflections and TV effects to RetroArch. These need the separate Mega Bezel filter and its folders.'),
             ('emumovies', 'EmuMovies', 'Bezels and overlays',
@@ -622,6 +710,8 @@ class Overlays(_Tab):
         self.links = {}
         grid = QGridLayout()
         grid.setSpacing(12)
+        if not has_retroarch:
+            providers = [row for row in providers if row[0] != 'duimon']
         for index, (key, creator, kind, detail) in enumerate(providers):
             card = QFrame()
             card.setObjectName('PakPanel')
@@ -643,10 +733,11 @@ class Overlays(_Tab):
         for col in range(2):
             grid.setColumnStretch(col, 1)
         self.body.addLayout(grid)
-        _row(self.body, _button('My overlays', 'Browse installed frames and organize local RetroArch files.',
-                                lambda: self.open_page.emit('Overlays')),
-             _button('My filters', 'Browse your installed RetroArch screen effects.',
-                     lambda: self.open_page.emit('Shaders')), None)
+        if has_retroarch:
+            _row(self.body, _button('My overlays', 'Browse installed frames and organize local RetroArch files.',
+                                    lambda: self.open_page.emit('Overlays')),
+                 _button('My filters', 'Browse your installed RetroArch screen effects.',
+                         lambda: self.open_page.emit('Shaders')), None)
         self.finish()
 
 
@@ -800,11 +891,16 @@ def bind_media(page, settings, runtime, navigate):
     page.bezels.preferences = preferences
     page.bezels.set_frame = getattr(runtime, 'set_desktop_frame', None)
     page.bezels.set_fullscreen = getattr(runtime, 'set_desktop_fullscreen', None)
+
     def display_for(console, edition, frame, fullscreen):
-        choice = game_display(preferences.config(), console, edition)
-        if choice.frame is not None:
+        current = preferences.config()
+        choice = game_display(current, console, edition)
+        # Resolve local pictures on demand, before the worker startup clock.
+        # Avoid decoding a full-resolution image for every system at startup.
+        if choice.frame is not None or frame is None:
+            selected = frame_id(current, console) if choice.frame is None else choice.frame
             try:
-                frame = Bezel.saved(console, choice.frame) if choice.frame else None
+                frame = Bezel.saved(console, selected) if selected else None
             except (OSError, ValueError):
                 frame = None
         return frame, fullscreen if choice.fullscreen is None else choice.fullscreen
@@ -813,7 +909,7 @@ def bind_media(page, settings, runtime, navigate):
     if callable(provider):
         provider(display_for)
     if callable(page.bezels.set_fullscreen):
-        for console in CLASSIC:
+        for console in DISPLAY_SYSTEMS:
             page.bezels.set_fullscreen(console, start_fullscreen(config, console))
     if page.bezels.set_frame:
         for console in CLASSIC:

@@ -214,7 +214,8 @@ class LibraryToolbar(QWidget):
         self.cancel_discovery_button.hide()
         self.bulk_import_button.setAccessibleName('Add games from a folder')
         self.bulk_import_button.setObjectName('AddGames')
-        self.bulk_import_button.setToolTip("Add games from a folder. Your game files stay where they are.")
+        self.bulk_import_button.setToolTip(
+            "Choose a folder. If it has different versions, choose which ones to add. Your files stay in place.")
         self.random_button.setToolTip("Pick a game from the current results without launching it.")
         self.refresh_button.setToolTip("Scan your saved game folders for changes.")
         self.cancel_discovery_button.clicked.connect(self.cancel_discovery_requested.emit)

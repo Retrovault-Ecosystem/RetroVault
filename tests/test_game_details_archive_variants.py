@@ -19,6 +19,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _continue_without_cheats(
     monkeypatch,
+    retroarch_profile,
 ):
     """
     Archive-launch tests validate archive selection and

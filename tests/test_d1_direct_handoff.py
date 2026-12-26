@@ -52,7 +52,8 @@ def direct_launch():
         observe_sha256=Mock(side_effect=observed.__getitem__),
     )
     loader = Mock()
-    loader.load.return_value = {'retroarch': {'executable': 'retroarch', 'cores': {'directory': ''}}}
+    loader.load.return_value = {'retroarch': {'executable': '/usr/bin/true', 'cores': {'directory': ''}},
+                                'emulation': {'preferred_player': RETROARCH}}
     retroarch = Mock()
     retroarch.process_running.return_value = False
     snes9x = Mock()

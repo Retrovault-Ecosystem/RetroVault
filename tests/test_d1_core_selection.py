@@ -39,6 +39,7 @@ def archived(member='Rev B/fixture.sfc'):
     (GENESIS, 'fixture.md', 'genesis_plus_gx'),
     (GENESIS, 'fixture.bin', 'genesis_plus_gx'),
     (MASTER_SYSTEM, 'fixture.sms', 'genesis_plus_gx'),
+    ('platform.sega.game.gear', 'fixture.gg', 'genesis_plus_gx'),
 ])
 def test_keeps_the_explicit_edition_and_pins_for_each_platform(platform, filename, name):
     edition, observation = loose(filename)
@@ -71,7 +72,8 @@ def test_persists_the_exact_selected_archive_and_member_after_resolution():
     (GENESIS, 'fixture.sms', 'genesis_plus_gx'),
     (SNES, 'fixture.bin', 'snes9x'),
     (GENESIS, 'fixture.chd', 'genesis_plus_gx'),
-    ('platform.sega.game.gear', 'fixture.gg', 'genesis_plus_gx'),
+    ('platform.sega.game.gear', 'fixture.sms', 'genesis_plus_gx'),
+    ('platform.sega.saturn', 'fixture.gg', 'genesis_plus_gx'),
     ('NES', 'fixture.nes', 'fceumm'),
 ])
 def test_rejects_foreign_platform_suffix_or_core(platform, filename, name):

@@ -55,6 +55,7 @@ from config import ConfigLoader
 from services.retroarch.launcher import (
     RetroArchLauncher,
 )
+from services.retroarch.discovery import retroarch_executable
 
 from services.presentation.hardware_runtime import (
     HardwareRuntimeOrchestrator,
@@ -95,6 +96,11 @@ class MainWindow(QMainWindow):
 
     def shutdown_runtime(self):
         """Stop only this application's owned launch tree and resources."""
+        catalog = getattr(self, 'game_catalog', None)
+        if catalog is not None and not catalog.shutdown():
+            self._close_after_discovery = True
+            self.statusBar().showMessage('Closing the game catalog safely…')
+            return False
         media = getattr(self, 'media_downloads', None)
         if media is not None and not media.shutdown():
             self._close_after_discovery = True
@@ -122,6 +128,9 @@ class MainWindow(QMainWindow):
         checks = getattr(self, 'play_setup', None)
         if checks is not None:
             checks.cancel()
+        manager = getattr(self, 'core_manager', None)
+        if manager is not None:
+            manager.cancel()
         return True
 
     def _defer_game_exit(self, source):
@@ -223,9 +232,10 @@ class MainWindow(QMainWindow):
             load_on_start=False,
         )
 
+        player = retroarch_executable(ConfigLoader().load())
         self.retroarch_launcher = (
             RetroArchLauncher(
-                executable=ConfigLoader().load()["retroarch"]["executable"],
+                executable=player or 'retroarch',
                 presentation_config_provider=ConfigLoader().load
             )
         )
@@ -355,6 +365,7 @@ class MainWindow(QMainWindow):
         systems_page = SystemsPage(
             rvdb_service,
             families=FAMILIES,
+            has_retroarch=bool(player),
             games_provider=(
                 controller.get_games
             ),
@@ -472,27 +483,18 @@ class MainWindow(QMainWindow):
             show_system_collections
         )
 
-        overlays_page = OverlaysPage(
-            presentation_store=(
-                presentation_store
-            ),
-            current_game_provider=(
-                lambda: (
-                    library_page
-                    .details
-                    .current_game
-                )
-            ),
-        )
-
-        self.pages.add_page(
-            "Overlays",
-            overlays_page
-        )
+        settings_page = SettingsPage()
+        if settings_page.has_retroarch:
+            overlays_page = OverlaysPage(
+                presentation_store=presentation_store,
+                current_game_provider=lambda: library_page.details.current_game,
+            )
+            self.pages.add_page('Overlays', overlays_page)
 
         self.pages.add_page(
             "RetroVault Visuals",
             NativeVisualsPage(
+                has_retroarch=settings_page.has_retroarch,
                 presentation_resolver_provider=presentation_composition_factory.build_launch,
                 presentation_store=(
                     presentation_store
@@ -507,41 +509,20 @@ class MainWindow(QMainWindow):
             )
         )
 
-        shaders_page = ShadersPage(
-            presentation_store=(
-                presentation_store
-            ),
-            current_game_provider=(
-                lambda: (
-                    library_page
-                    .details
-                    .current_game
-                )
-            ),
-        )
-
-        self.pages.add_page(
-            "Shaders",
-            shaders_page
-        )
-
-        overlays_page.assets_organized.connect(
-            shaders_page.refresh_shaders
-        )
-
-        self.pages.add_page(
-            "RetroArch",
-            RetroArchPage(
-                rvdb_service
+        if settings_page.has_retroarch:
+            shaders_page = ShadersPage(
+                presentation_store=presentation_store,
+                current_game_provider=lambda: library_page.details.current_game,
             )
-        )
-
-        settings_page = SettingsPage()
-        cores = self.pages.pages['RetroArch']
-        cores.all_systems.show()
-        cores.core_settings.show()
-        cores.all_systems.clicked.connect(lambda: self._from_help('systems'))
-        cores.core_settings.clicked.connect(lambda: self._from_help('retroarch'))
+            self.pages.add_page('Shaders', shaders_page)
+            overlays_page.assets_organized.connect(shaders_page.refresh_shaders)
+            settings_page.overlay_directory_saved.connect(overlays_page.set_directory)
+            cores = RetroArchPage(rvdb_service)
+            self.pages.add_page('RetroArch', cores)
+            cores.all_systems.show()
+            cores.core_settings.show()
+            cores.all_systems.clicked.connect(lambda: self._from_help('systems'))
+            cores.core_settings.clicked.connect(lambda: self._from_help('retroarch'))
         media = self.pages.pages["RetroVault Visuals"]
         preferences = bind_media(media, settings_page.settings_service, managed_libretro, self.pages.show_page)
         def browse_creators():
@@ -560,10 +541,14 @@ class MainWindow(QMainWindow):
             if bezel.preview_file(path):
                 bezel.apply.setFocus()
 
-        overlays_page.frame_requested.connect(preview_overlay)
-        for gallery in (overlays_page, shaders_page):
-            gallery.media_button.clicked.connect(browse_creators)
-            gallery.media_button.show()
+        galleries = {}
+        if settings_page.has_retroarch:
+            overlays_page.frame_requested.connect(preview_overlay)
+            galleries = {'overlay': (overlays_page, overlays_page._selected_overlay_path),
+                         'shader': (shaders_page, shaders_page._selected_shader_path)}
+            for gallery, _ in galleries.values():
+                gallery.media_button.clicked.connect(browse_creators)
+                gallery.media_button.show()
         self.initial_theme = media.themes.saved
         def go_home(page):
             if page == 'RetroVault Visuals':
@@ -605,6 +590,7 @@ class MainWindow(QMainWindow):
             self.emulator_session.managed_libretro_status
         )
         for details in self._launch_status_details:
+            details.core_installed.connect(settings_page.refresh_managed_libretro_status)
             settings_page.managed_backend_changed.connect(details.refresh_backend)
             settings_page.play_setup_changed.connect(
                 lambda panel=details: panel.refresh_managed_note(settings_page.managed_checks))
@@ -656,14 +642,20 @@ class MainWindow(QMainWindow):
 
         settings_page.artwork_directory_saved.connect(artwork_directory_changed)
 
-        settings_page.overlay_directory_saved.connect(
-            overlays_page.set_directory
-        )
 
         self.pages.add_page(
             "Settings",
             settings_page
         )
+
+        if settings_page.config_loader.direct_selection_file is None:
+            from ui.pages.core_manager import CoreManagerPage
+            self.core_manager = CoreManagerPage(self.emulator_session, settings_page, self.pages.show_page)
+            self.pages.add_page('Core Manager', self.core_manager)
+            for details in self._launch_status_details:
+                details.choose_managed = self.core_manager.choose_for_play
+            settings_page.core_manager_button.clicked.connect(lambda: self.pages.show_page('Core Manager'))
+            settings_page.core_manager_button.show()
 
 
         self.sidebar = Sidebar(go_home)
@@ -685,14 +677,18 @@ class MainWindow(QMainWindow):
         self.artwork_jobs = ArtworkJobs(self, settings_page.settings_service, library_page, self.discovery_jobs)
         self.artwork_jobs.idle.connect(self._discovery_shutdown_ready)
         self.artwork_jobs.idle.connect(self.finder.artwork_updated)
+        from ui.pages.game_catalog import GameCatalogPage
+        self.game_catalog = GameCatalogPage(self.pages, library_page, self.artwork_jobs)
+        self.pages.add_page('Catalog', self.game_catalog)
+        self.game_catalog.idle.connect(self._discovery_shutdown_ready)
+        self.discovery_jobs.published.connect(self.game_catalog._changed)
         self.media_downloads = MediaDownloads(self, media, preferences, self.artwork_jobs)
         self.media_downloads.idle.connect(self._discovery_shutdown_ready)
         media.downloads_button.show()
         self.media_studio = MediaStudioHub(self, media, preferences)
         from ui.pages.media_hub import bind_workspace
         bind_workspace(self.media_studio)
-        for section, gallery, selection in (('overlay', overlays_page, overlays_page._selected_overlay_path),
-                                            ('shader', shaders_page, shaders_page._selected_shader_path)):
+        for section, (gallery, selection) in galleries.items():
             gallery.studio_button.clicked.connect(
                 lambda _, key=section, current=selection: self.media_studio.open(
                     library_page.details.current_game if not library_page.play_bar.filtered else None,
@@ -738,10 +734,10 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         pages = self.pages.pages
         topic = next((key for name, key in (
-            ('Systems', 'systems'), ('Playlists', 'lists'), ('Overlays', 'frame'),
+            ('Systems', 'systems'), ('Playlists', 'lists'), ('Catalog', 'catalog'), ('Overlays', 'frame'),
             ('Shaders', 'frame'), ('RetroVault Visuals', 'media'),
-            ('RetroArch', 'setup'), ('Settings', 'setup'),
-        ) if pages[name] is page), 'play' if pages['Library'].all_games else 'add')
+            ('RetroArch', 'setup'), ('Settings', 'setup'), ('Core Manager', 'cores'),
+        ) if pages.get(name) is page), 'play' if pages['Library'].all_games else 'add')
         self.guide.show_topic(topic)
 
     def _from_help(self, key):
@@ -750,9 +746,13 @@ class MainWindow(QMainWindow):
         if key in ('setup', 'folders', 'buttons', 'retroarch'):
             self.pages.show_page('Settings')
             settings = pages['Settings']
+            if key == 'retroarch' and not settings.has_retroarch:
+                key = 'setup'
             group = {'setup': settings.managed_group, 'folders': settings.library_group,
                      'buttons': settings.controller_settings, 'retroarch': settings.runtime_group}[key]
             settings.jump_to_section(settings.section_picker.findText(group.title()))
+        elif key == 'cores' and 'Core Manager' in pages:
+            self.pages.show_page('Core Manager')
         elif key == 'studio':
             self.pages.show_page('RetroVault Visuals')
             pages['RetroVault Visuals'].studio_button.click()
@@ -763,8 +763,8 @@ class MainWindow(QMainWindow):
                 media.tabs.setCurrentWidget(media.bezels)
             else:
                 pages['RetroVault Visuals'].show_packs()
-        elif key in ('systems', 'lists'):
-            self.pages.show_page('Systems' if key == 'systems' else 'Playlists')
+        elif key in ('systems', 'lists', 'catalog'):
+            self.pages.show_page({'systems': 'Systems', 'lists': 'Playlists', 'catalog': 'Catalog'}[key])
         else:
             self.pages.show_page('Library')
             library = pages['Library']

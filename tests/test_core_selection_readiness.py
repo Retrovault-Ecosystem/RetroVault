@@ -171,6 +171,93 @@ def test_installed_core_does_not_promote_unconfigured_platform(tmp_path, monkeyp
     spawn.assert_not_called()
 
 
+@pytest.mark.parametrize('title,expected', [('willow', 'mame'), ('1944', 'fbneo')])
+def test_library_arcade_zip_reaches_the_player_intact_without_a_production_preset(
+        tmp_path, monkeypatch, title, expected):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from zlib import crc32
+    from controllers.game_launch_controller import GameLaunchController
+    from scripts.build_arcade_requirements import qsound_index
+    from services.emulators.session import EmulatorSession
+    from services.library.import_files import _arcade_data
+    from services.library.scanner import RomScanner
+    from services.presentation.factory import (PresentationCompositionFactory, ConfigLoader,
+        PresentationRecommendationManifest, PresentationStore)
+
+    executable, core, _ = files(tmp_path, expected)
+    rom = tmp_path / 'arcade' / (title + '.zip')
+    rom.parent.mkdir()
+    with ZipFile(rom, 'w') as z:
+        z.writestr('chip1.bin', b'inert')
+        z.writestr('chip2.bin', b'inert')
+    if title == '1944':
+        crc = crc32(b'inert')
+        xml = (f'<datafile><game name="1944" sourcefile="capcom/d_cps2.cpp">'
+               f'<rom name="chip2.bin" size="5" crc="{crc:08x}"/>'
+               f'<rom name="CHIP1.BIN" size="5" crc="{crc:08x}"/></game></datafile>')
+        index = qsound_index(BytesIO(xml.encode()), _arcade_data()['sets'])
+        monkeypatch.setitem(_arcade_data()['fbneo_qsound'], title, index[title])
+    original = rom.read_bytes()
+    game = RomScanner().game_for_file(SimpleNamespace(name='arcade'), str(rom), None, False)
+    game.local_file_id = 'local-file:arcade'
+    assert game.rvdb_platform_id == 'platform.arcade' and game.core == f'{expected}_libretro.so'
+    # Simulate a card which retained the other set's recommendation.
+    game.core = 'fbneo_libretro.so' if expected == 'mame' else 'mame_libretro.so'
+    old_core = game.core
+    loader = ConfigLoader(runtime_file=tmp_path / 'settings.json')
+    settings = loader.load()
+    settings['retroarch'] = {'executable': str(executable), 'cores': {'directory': str(tmp_path)}}
+    monkeypatch.setattr(loader, 'load', lambda: settings)
+    factory = PresentationCompositionFactory(config_loader=loader,
+        presentation_store=PresentationStore(tmp_path / 'presentation.json'),
+        recommendation_manifest=PresentationRecommendationManifest())
+    spawn = Mock()
+    spawn.return_value.poll.return_value = None
+    monkeypatch.setattr('services.retroarch.launcher.subprocess.Popen', spawn)
+    launcher = RetroArchLauncher(executable=str(executable), presentation_config_provider=loader.load,
+        primary_config_runtime=SimpleNamespace(create=lambda **kwargs: None),
+        session_config=SimpleNamespace(create=lambda **kwargs: ''))
+    session = EmulatorSession(launcher)
+    controller = GameLaunchController(launcher=session, config_loader=loader)
+    forbidden = Mock(side_effect=AssertionError('No download, member picker or warning expected.'))
+    controller.launch(game, choose_edition=lambda: {'rom': str(rom), 'local_file_id': game.local_file_id},
+        choose_archive=forbidden, choose_cheats=lambda *_: [], status=Mock(), warning=forbidden,
+        acquire_core=forbidden, presentation_provider=factory.build_launch)
+    assert controller.last_result['success']
+    assert spawn.call_count == 1
+    from services.presentation.system_bezels import ARCADE, SYSTEM_BEZELS
+    assert spawn.call_args.args[0] == [str(executable), '-L', str(core), str(rom),
+                                       '--set-shader', str(SYSTEM_BEZELS[ARCADE].preset)]
+    assert rom.read_bytes() == original and game.core == old_core
+    spawn.return_value.poll.return_value = 1 if expected == 'fbneo' else 0
+    session.clear_exited_process()
+    assert session.active_process is None
+    if expected == 'fbneo':
+        assert 'FinalBurn Neo' in session.retroarch_error and 'code 1' in session.retroarch_error
+        assert 'qsound' not in session.retroarch_error
+    else:
+        assert not session.retroarch_error
+    assert spawn.call_count == 1
+
+
+def test_early_mame_exit_explains_what_to_check(tmp_path, monkeypatch):
+    executable, core, _ = files(tmp_path, 'mame')
+    rom = tmp_path / '1944.zip'
+    rom.write_bytes(b'inert')
+    launch = RetroArchLauncher(executable=str(executable),
+        primary_config_runtime=SimpleNamespace(create=lambda **kwargs: None),
+        session_config=SimpleNamespace(create=lambda **kwargs: ''))
+    spawn = Mock()
+    spawn.return_value.poll.return_value = 1
+    monkeypatch.setattr('services.retroarch.launcher.subprocess.Popen', spawn)
+    result = launch.launch(LaunchProfile('1944', str(rom), str(core), platform_id='platform.arcade'))
+    assert not result['success'] and 'qsound_hle.zip' in result['error'] and 'dl-1425.bin' in result['error']
+    assert spawn.call_count == 1 and launch.active_process is None
+    assert not LaunchDiagnostics.exited(0, 'platform.arcade', 'mame', rom)
+    assert 'qsound' not in LaunchDiagnostics.exited(1, 'platform.arcade', 'mame', 'willow.zip')
+
+
 def test_legacy_direct_launch_uses_real_file_checks(tmp_path, monkeypatch):
     executable, core, rom = files(tmp_path)
     spawn = Mock()
@@ -208,7 +295,8 @@ def test_details_reloads_core_directory_and_preserves_launcher_command(tmp_path,
     app = QApplication.instance() or QApplication([])
     executable, _, rom = files(tmp_path)
     old_core, new_core = binary(tmp_path / "old"), binary(tmp_path / "new")
-    config = {"retroarch": {"executable": str(executable), "cores": {"directory": str(old_core.parent)}}}
+    config = {"retroarch": {"executable": str(executable), "cores": {"directory": str(old_core.parent)}},
+              "emulation": {"preferred_player": "retroarch"}}
     monkeypatch.setattr("controllers.game_launch_controller.ConfigLoader.load", lambda self: config)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
     launcher = Mock()

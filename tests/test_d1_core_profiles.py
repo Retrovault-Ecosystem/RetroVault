@@ -31,7 +31,7 @@ PLAN_IDENTITIES = {
          NativeContentMode.FULL_PATH, 48000, 513),
         (SNES, 'snes9x', 'Snes9x', SNES_COMMIT, ('.sfc', '.smc'), 'smc|sfc|swc|fig|bs|st',
          NativeContentMode.BUFFER, 32040, 1),
-        (GENESIS, 'genesis_plus_gx', 'Genesis Plus GX', GENESIS_COMMIT, ('.bin', '.gen', '.md'),
+        (GENESIS, 'genesis_plus_gx', 'Genesis Plus GX', GENESIS_COMMIT, ('.bin', '.gen', '.md', '.smd'),
          GENESIS_EXTENSIONS, NativeContentMode.FULL_PATH, 44100, 257),
         (MASTER_SYSTEM, 'genesis_plus_gx', 'Genesis Plus GX', GENESIS_COMMIT, ('.sms',),
          GENESIS_EXTENSIONS, NativeContentMode.FULL_PATH, 44100, 769),

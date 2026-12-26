@@ -70,6 +70,7 @@ def test_library_page_propagates_rvdb_service(
 
 def test_identified_game_displays_canonical_rvdb_platform(
     app,
+    retroarch_profile,
 ):
     consumer = RVDBConsumer(
         "data/rvdb/rvdb.bundle.json"

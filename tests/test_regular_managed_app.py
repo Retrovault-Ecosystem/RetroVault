@@ -20,8 +20,8 @@ def profile(tmp_path, monkeypatch):
     loader = ConfigLoader()
     loader.runtime_file.parent.mkdir(parents=True)
     loader.runtime_file.write_text(json.dumps({
-        'library': {'sources': []}, 'emulation': {'snes_backend': SNES9X},
-        'retroarch': {'executable': str(tmp_path / 'missing')},
+        'library': {'sources': []}, 'emulation': {'preferred_player': RETROARCH, 'snes_backend': SNES9X},
+        'retroarch': {'executable': '/usr/bin/true'},
         'extension': {'unrelated': 42},
     }))
     trial = loader.runtime_file.with_name('desktop-trial-consoles.json')
@@ -56,7 +56,10 @@ def test_regular_window_shares_local_player_but_not_trial_preferences(profile, m
         assert all(selected_backend(loader.load(), key) == DIRECT for key in (NES, SNES))
         verify.side_effect = FileNotFoundError('missing')
         settings.check_direct_button.click()
-        for box in settings.direct_platforms.values():
+        for platform, box in settings.direct_platforms.items():
+            if platform not in (NES, SNES):
+                assert not box.isEnabled() and not box.isChecked()
+                continue
             assert box.isEnabled()
             box.click()
         settings.save_direct_button.click()

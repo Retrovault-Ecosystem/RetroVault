@@ -92,6 +92,8 @@ def test_backend_change_during_selection_never_switches_save_route(
     controller, game, calls, generated = setup_controller(tmp_path)
     game.rvdb_platform_id = NES
     retroarch = controller.config
+    retroarch['emulation'] = {'preferred_player': 'retroarch'}
+    retroarch['retroarch']['executable'] = '/usr/bin/true'
     managed = {'emulation': {'libretro_direct_platforms': [NES]}}
     controller.config_loader.load.side_effect = (
         [managed, retroarch] if use_managed_first else [retroarch, managed])

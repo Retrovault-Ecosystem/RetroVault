@@ -115,6 +115,35 @@ class ArchiveRuntime:
     }
 
     PLAYABLE_EXTENSIONS = {
+        ".gb",
+        ".gbc",
+        ".gba", ".nds",
+        ".a26",
+        ".a52",
+        ".lnx",
+        ".a78",
+        ".ngp",
+        ".ngc",
+        ".ngpc",
+        ".npc",
+        ".pce",
+        ".sgx",
+        ".ws",
+        ".wsc",
+        ".vb",
+        ".vboy",
+        ".32x",
+        ".sv",
+        ".ch8",
+        ".sc8",
+        ".xo8",
+        ".hex",
+        ".wasm", ".st", ".com", ".adf", ".uw8", ".vms", ".lutro", ".nx", ".cas", ".pz", ".pzp",
+        ".uze",
+        ".min", ".myv", ".gtr", ".p8", ".sna", ".p", ".mx1", ".mx2", ".exe", ".prg", ".m5", ".crt", ".sc", ".vec",
+        ".car",
+        ".cpr",
+        ".j64", ".jag",
         ".nes",
         ".unf",
         ".unif",
@@ -122,7 +151,11 @@ class ArchiveRuntime:
         ".smc",
         ".bin",
         ".gen",
+        ".smd",
         ".md",
+        ".sms",
+        ".sg",
+        ".gg",
         ".chd",
         ".iso",
         ".cue",
@@ -176,7 +209,27 @@ class ArchiveRuntime:
             source, **({"control": control} if control is not None else {})
         )
 
-        return [member for member in members if self.playable_name(member)]
+        return self._game_candidates(members)
+
+    def cue_sheet(self, rom, member, *, control=None):
+        """Read one bounded text descriptor for import without creating an extracted file."""
+        if (not self.executable or not self.playable_name(member)
+                or Path(member).suffix.lower() != '.cue'):
+            raise ValueError('Expected an archive cue sheet.')
+        source = Path(rom).absolute()
+        if source.suffix.lower() not in self.ARCHIVE_EXTENSIONS:
+            raise ValueError('Expected a 7-Zip archive.')
+        original = _signature(source.lstat())
+        entry = self._list_members(source, control=control).get(member)
+        if not entry or entry.size > 256 << 10:
+            raise ValueError('Missing or oversized cue sheet.')
+        data = bytearray()
+        size = self._stream(source, ['x', '-so', '-i!' + member], entry.size,
+                            data.extend, _LIST_SECONDS, control)
+        self._check_source(source, original)
+        if not entry.matches(size, crc32(data)):
+            raise ValueError('The cue sheet changed during import.')
+        return bytes(data)
 
     def preferred_member(self, rom, *, control=None):
         source = (
@@ -227,7 +280,7 @@ class ArchiveRuntime:
         signature = _signature(source.stat())
         members = self._list_members(source)
 
-        playable = [member for member in members if self.playable_name(member)]
+        playable = self._game_candidates(members)
 
         if not playable:
             raise ValueError(
@@ -334,6 +387,8 @@ class ArchiveRuntime:
     @classmethod
     def _parse_members(cls, listing):
         """Keep exact names and integrity fields from the same bounded listing."""
+        from services.library.media_formats import FORMATS, PLAYLISTS, OPTICAL
+        extensions = cls.PLAYABLE_EXTENSIONS | FORMATS | PLAYLISTS
         members = {}
         seen = set()
         if not listing.strip():
@@ -352,7 +407,7 @@ class ArchiveRuntime:
                 raise ValueError('Missing, duplicate or excessive 7-Zip entries.')
             seen.add(name)
             extension = Path(name).suffix.lower()
-            if extension not in cls.PLAYABLE_EXTENSIONS or not cls._member_is_safe(name):
+            if extension not in extensions or not cls._member_is_safe(name):
                 continue
             attributes = fields.get('Attributes', '')
             if (fields.get('Encrypted') != '-' or fields.get('Folder', '-') != '-'
@@ -364,7 +419,7 @@ class ArchiveRuntime:
             if (not re.fullmatch('[0-9]{1,11}', size)
                     or (crc and not re.fullmatch('[0-9A-Fa-f]{8}', crc))):
                 raise ValueError('Invalid 7-Zip member size or checksum.')
-            maximum = _MAX_DISC if extension in ('.iso', '.chd', '.bin') else _MAX_CARTRIDGE
+            maximum = _MAX_DISC if extension in OPTICAL or extension in ('.img', '.raw', '.wav', '.flac') else _MAX_CARTRIDGE
             if 0 < int(size) <= maximum:
                 members[name] = _Member(int(size), int(crc, 16) if crc else None)
         return members
@@ -395,7 +450,18 @@ class ArchiveRuntime:
 
     @classmethod
     def playable_name(cls, member):
-        return cls._member_is_safe(member) and Path(member).suffix.lower() in cls.PLAYABLE_EXTENSIONS
+        from services.library.media_formats import FORMATS, PLAYLISTS
+        return cls._member_is_safe(member) and Path(member).suffix.lower() in (
+            cls.PLAYABLE_EXTENSIONS | FORMATS | PLAYLISTS)
+
+    @classmethod
+    def _game_candidates(cls, members):
+        # Some existing archives include a Windows utility or installer.
+        # Never replace the regular game or offer that utility as an edition.
+        # Standalone PS-X programs still have to pass header validation.
+        matches = [member for member in members if cls.playable_name(member)]
+        other = [name for name in matches if Path(name).suffix.casefold() != '.exe']
+        return other or matches
 
     def preferred_from_members(
         self,
@@ -412,7 +478,7 @@ class ArchiveRuntime:
         """
         source = Path(rom).expanduser().resolve()
 
-        playable = [member for member in members if self.playable_name(member)]
+        playable = self._game_candidates(members)
 
         if not playable:
             return ""
@@ -429,6 +495,17 @@ class ArchiveRuntime:
     ):
         if len(playable) == 1:
             return playable[0]
+
+        # A data track may have an exact archive-name match. The sheet or
+        # playlist still owns the tracks, including inside a nested folder.
+        # Don't change the normal member picker for mixed game collections.
+        from services.library.media_formats import FORMATS, PLAYLISTS, SHEETS
+        if all(Path(item).suffix.lower() in FORMATS | PLAYLISTS for item in playable):
+            for extensions in (PLAYLISTS, SHEETS):
+                primary = [item for item in playable if Path(item).suffix.lower() in extensions]
+                if primary:
+                    playable = primary
+                    break
 
         archive_stem = (
             source.stem

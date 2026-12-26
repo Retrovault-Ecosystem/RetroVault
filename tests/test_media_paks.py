@@ -13,7 +13,9 @@ from PyQt6.QtWidgets import QApplication, QFileDialog
 
 from config import ConfigLoader
 from services.library.models import Game
+from services.emulators.models import MASTER_SYSTEM, MSX
 from services.media_paks import (
+    BEZEL_SYSTEMS, CLASSIC, DISPLAY_SYSTEMS, MOVIE_SYSTEMS,
     CONSOLES, GENESIS, MAX_CLIP_BYTES, MediaPreferences, NES, SNES, PICTURES, Picture, SOURCES, THEMES,
     find_movie, frame_id, game_display, movie_folder, read_local_frame, start_fullscreen, theme_id,
 )
@@ -138,7 +140,8 @@ def test_only_named_pages_open_by_explicit_click(profile, paks):
     assert profile.runtime.read_bytes() == before
 
 
-@pytest.mark.parametrize('console,fmt', [(NES, (355, 100, 1206, 762)), (SNES, (438, 71, 1044, 783))])
+@pytest.mark.parametrize('console,fmt', [(NES, (355, 100, 1206, 762)), (SNES, (438, 71, 1044, 783)),
+                                         (GENESIS, (312, 80, 1296, 770))])
 def test_classic_frame_geometry_follows_console_and_next_launch(profile, paks, console, fmt):
     ready = paks.ui.bezels
     ready.console.setCurrentIndex(ready.console.findData(console))
@@ -149,14 +152,163 @@ def test_classic_frame_geometry_follows_console_and_next_launch(profile, paks, c
     assert frame_id(profile.prefs.config(), console) == 'classic'
     assert paks.runtime.set_desktop_frame.call_args.args[0] == console
     assert paks.runtime.set_desktop_frame.call_args.args[1].opening.getRect() == fmt
-    assert frame_id(profile.prefs.config(), GENESIS) == ''
+    assert frame_id(profile.prefs.config(), GENESIS if console == NES else NES) == ''
     ready.mode.setCurrentIndex(0)
     ready.apply.click()
     paks.runtime.set_desktop_frame.assert_called_with(console, None)
     assert not frame_id(profile.prefs.config(), console)
 
 
-@pytest.mark.parametrize('console', [NES, SNES])
+def test_system_frames_expose_only_the_artwork_actually_available(profile, paks):
+    panel = paks.ui.bezels
+    before = profile.runtime.read_bytes()
+    assert set(DISPLAY_SYSTEMS) <= set(MOVIE_SYSTEMS)
+    assert [panel.console.itemData(i) for i in range(panel.console.count())] == list(BEZEL_SYSTEMS)
+    for platform in DISPLAY_SYSTEMS:
+        panel.console.setCurrentIndex(panel.console.findData(platform))
+        assert panel.mode.currentData() == ''
+        assert panel.mode.findData('local') >= 0 and panel.mode.findData('theme.ember') >= 0
+        assert (panel.mode.findData('classic') >= 0) == (platform in CLASSIC)
+        for style in ('day', 'night', 'alt_day', 'alt_night', 'jp_day', 'jp_night'):
+            assert (panel.mode.findData(style) >= 0) == (style in PICTURES.get(platform, {}))
+        assert panel.pending is None and panel.download.isHidden()
+    assert profile.runtime.read_bytes() == before
+    profile.browser.assert_not_called()
+
+
+@pytest.mark.parametrize('system', ['platform.arcade', 'libretro.snk.neo.geo'])
+def test_system_bezels_preview_offline_and_save_only_a_system_choice(profile, paks, system):
+    from services.presentation.system_bezels import ARCADE, SYSTEM_BEZELS
+    panel = paks.ui.bezels
+    paks.ui.tabs.setCurrentWidget(panel)
+    start = profile.runtime.read_bytes()
+    paks.runtime.reset_mock()
+    panel.console.setCurrentIndex(panel.console.findData(system))
+    assert system not in DISPLAY_SYSTEMS
+    assert panel.title.text() == 'System Bezels'
+    assert panel.mode.currentData() == 'classic' and not panel.apply.isEnabled()
+    assert panel.preview.frame.opening.getRect() == SYSTEM_BEZELS[system].opening
+    assert panel.fullscreen.isHidden() and panel.keys.isHidden()
+    assert panel.download.isHidden() and panel.choose.isHidden() and panel.mode.count() == 2
+    assert panel.vertical.isHidden() == (system != ARCADE)
+    if system == ARCADE:
+        panel.vertical.click()
+        assert panel.preview.portrait
+    panel.expand.click()
+    profile.app.processEvents()
+    modal = profile.app.activeModalWidget()
+    assert modal.frame is panel.preview.frame and modal.portrait == (system == ARCADE)
+    modal.reject()
+    assert profile.runtime.read_bytes() == start
+    with pytest.raises(ValueError):
+        profile.prefs.choose_frame(system, 'classic', edition='local-file:a')
+    with pytest.raises(ValueError):
+        profile.prefs.choose_frame(system, png())
+    panel.mode.setCurrentIndex(panel.mode.findData(''))
+    panel.apply.click()
+    assert frame_id(profile.prefs.config(), system) == ''
+    assert all(frame_id(profile.prefs.config(), other) == 'classic' for other in SYSTEM_BEZELS if other != system)
+    panel.load()
+    assert panel.mode.currentData() == '' and panel.preview.frame is None
+    panel.mode.setCurrentIndex(panel.mode.findData('classic'))
+    panel.apply.click()
+    assert frame_id(profile.prefs.config(), system) == 'classic'
+    assert not paks.runtime.mock_calls
+    panel.console.setCurrentIndex(panel.console.findData(NES))
+    assert not panel.preview.portrait and panel.vertical.isHidden()
+    assert not panel.fullscreen.isHidden() and not panel.keys.isHidden()
+    profile.browser.assert_not_called()
+
+
+@pytest.mark.parametrize('platform', ['platform.arcade', 'libretro.snk.neo.geo'])
+def test_system_bezel_screen_matches_player_and_rejects_changed_assets(tmp_path, monkeypatch, platform):
+    from services.presentation import system_bezels
+
+    bezel = system_bezels.SYSTEM_BEZELS[platform]
+    preset = bezel.preset
+    settings = {key.strip(): value.strip().strip('"') for key, value in
+                (line.split('=', 1) for line in preset.read_text().splitlines())}
+    assert settings['shaders'] == '1' and settings['textures'] == 'Cabinet'
+    canvas = preset.parent / settings['Cabinet']
+    shader = (preset.parent / settings['shader0']).resolve()
+    assert canvas == preset.with_suffix('.png')
+    assert shader == system_bezels.APP_ROOT / 'retrovault' / system_bezels._RENDERER
+    opening = tuple(float(settings['RV_' + name]) for name in ('Left', 'Top', 'Width', 'Height'))
+    assert opening == Bezel.saved(platform, 'classic').opening.getRect()
+    for source in (canvas, preset, shader):
+        copy = tmp_path / source.relative_to(system_bezels.APP_ROOT)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(source.read_bytes())
+    original = system_bezels.APP_ROOT
+    monkeypatch.setattr(system_bezels, 'APP_ROOT', tmp_path)
+    assert system_bezels.session_bezel(platform, bezel.preset)
+    for source in (canvas, preset, shader):
+        copy = tmp_path / source.relative_to(original)
+        copy.write_bytes(source.read_bytes() + b'changed')
+        with pytest.raises(ValueError, match='changed'):
+            Bezel.saved(platform, 'classic')
+        with pytest.raises(ValueError, match='changed'):
+            system_bezels.session_bezel(platform, bezel.preset)
+        copy.write_bytes(source.read_bytes())
+
+
+def test_installed_bezels_reject_swapped_game_or_image_and_preserve_earlier_selection(profile, paks):
+    from services.media_paks import install_bezel, installed_bezel, _image_folder
+
+    title = game()
+    title.local_file_id = 'first'
+    title.variants = [{'local_file_id': 'first', 'rom': '/games/first.nes'},
+                      {'local_file_id': 'other', 'rom': '/games/other.nes'}]
+    profile.prefs.choose_frame(NES, 'classic', edition='first')
+    before = profile.runtime.read_bytes()
+    data = png()
+    digest = install_bezel(NES, 'first', data)
+    folder = _image_folder()
+    ref, = (folder / 'games').iterdir()
+    record = ref.read_bytes()
+    with pytest.raises(ValueError, match='different bezel'):
+        install_bezel(NES, 'first', png(False))
+    assert ref.read_bytes() == record
+    panel = paks.ui.bezels
+    assert panel.show_game(title)
+    assert panel.mode.currentData() == 'classic'
+    panel.editions.setCurrentIndex(1)
+    assert panel.mode.findData('game') == -1
+    panel.editions.setCurrentIndex(0)
+    panel.mode.setCurrentIndex(panel.mode.findData('game'))
+    assert panel.preview.frame and panel.apply.isEnabled()
+    ref.write_bytes(b'0' * 64 + record[64:])
+    with pytest.raises(ValueError, match='does not match'):
+        installed_bezel(NES, 'first')
+    panel.apply.click()
+    assert profile.runtime.read_bytes() == before
+    ref.write_bytes(record)
+    (folder / (digest + '.png')).write_bytes(png(False))
+    panel.apply.click()
+    assert profile.runtime.read_bytes() == before
+    assert 'changed' in panel.status.text()
+    panel.render()
+    assert panel.preview.frame is None and not panel.apply.isEnabled()
+
+
+@pytest.mark.parametrize('console', [MASTER_SYSTEM, MSX])
+def test_additional_systems_resolve_on_demand_and_honor_game_opt_out(profile, paks, console):
+    profile.prefs.choose_frame(console, png())
+    profile.prefs.choose_fullscreen(console, True)
+    profile.prefs.choose_frame(console, '', edition='first')
+    profile.prefs.choose_fullscreen(console, False, edition='first')
+    runtime = Mock()
+    bind_media(paks.ui, profile.settings, runtime, Mock())
+    runtime.set_desktop_frame.assert_not_called()
+    runtime.set_desktop_fullscreen.assert_any_call(console, True)
+    provider = runtime.set_desktop_display_provider.call_args.args[0]
+    assert provider(console, 'first', None, True) == (None, False)
+    picture, fullscreen = provider(console, 'second', None, True)
+    assert picture.opening == QRect(120, 30, 400, 300) and fullscreen
+    assert provider(NES, 'second', None, False) == (None, False)
+
+
+@pytest.mark.parametrize('console', [NES, SNES, GENESIS])
 def test_fullscreen_does_not_apply_frame_preview_and_survives_restart(profile, paks, console):
     panel = paks.ui.bezels
     other = SNES if console == NES else NES
@@ -229,7 +381,7 @@ def test_fullscreen_rejects_malformed_switches_and_failed_save(profile, paks, mo
     for value in ('true', '0', 1, [], None):
         assert not start_fullscreen({'media_paks': {'fullscreen': {NES: value}}}, NES)
     with pytest.raises(ValueError):
-        profile.prefs.choose_fullscreen(GENESIS, True)
+        profile.prefs.choose_fullscreen('platform.unknown', True)
     panel = paks.ui.bezels
     before = profile.runtime.read_bytes()
     paks.runtime.set_desktop_fullscreen.reset_mock()
@@ -240,7 +392,7 @@ def test_fullscreen_rejects_malformed_switches_and_failed_save(profile, paks, mo
     assert profile.runtime.read_bytes() == before
 
 
-@pytest.mark.parametrize('console', [NES, SNES])
+@pytest.mark.parametrize('console', [NES, SNES, GENESIS])
 def test_game_display_is_per_file_with_inheritance_and_restart(profile, paks, console):
     other = SNES if console == NES else NES
     title = game(console)
@@ -378,7 +530,9 @@ def test_invalid_frame_inputs_are_not_admitted(profile, tmp_path):
     with pytest.raises((ValueError, OSError)):
         read_local_frame(bad)
     with pytest.raises(ValueError):
-        profile.prefs.choose_frame(GENESIS, 'classic')
+        profile.prefs.choose_frame(MASTER_SYSTEM, 'classic')
+    with pytest.raises(ValueError):
+        profile.prefs.choose_frame('platform.unknown', 'classic')
 
 
 def test_clips_prefer_exact_rom_and_require_local_regular_file(profile, paks, tmp_path):

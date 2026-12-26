@@ -4,7 +4,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, QUrl
+from PyQt6.QtCore import QProcess, QSignalBlocker, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (QDialog, QFileDialog, QFrame, QGridLayout, QLabel,
                              QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
@@ -13,12 +13,12 @@ from PyQt6.QtWidgets import (QDialog, QFileDialog, QFrame, QGridLayout, QLabel,
 from services import emumovies as em, file_guard
 from services.artwork.collection import ROLES
 from services.media_paks import (
-    CLASSIC, MOVIE_SYSTEMS, display_editions, frame_id, game_display, movie_override,
+    NES, SNES, MOVIE_SYSTEMS, display_editions, frame_id, game_display, movie_override,
 )
 from ui.library.widgets.studio_targets import TargetPicker, card_key, current_card, file_key
 from ui.pages.artwork import _combo
 from ui.pages.media_paks import _button, _label, _panel, _row
-from ui.widgets import emumovies_browser
+from ui.widgets import emumovies_browser, member_session
 from ui.widgets.media_download import MediaThread
 from ui.widgets.media_preview import Bezel, FramePreview
 
@@ -104,9 +104,14 @@ class EmuMoviesDialog(QDialog):
         self.kind_box = _combo('What to get')
         self.role = _combo('Artwork type')
         for key, (name, tip) in KINDS.items():
+            if key == 'overlay' and 'Overlays' not in downloads.GROUPS:
+                continue
             self.kind_box.addItem(name, key)
             self.kind_box.setItemData(self.kind_box.count()-1, tip, Qt.ItemDataRole.ToolTipRole)
-        self.kind_box.setCurrentIndex(self.kind_box.findData(SECTIONS.get(section, 'art')))
+        default_kind = SECTIONS.get(section, 'art')
+        if default_kind == 'overlay' and self.kind_box.findData(default_kind) < 0:
+            default_kind = 'bezel'
+        self.kind_box.setCurrentIndex(self.kind_box.findData(default_kind))
         for role, label in ROLES.items():
             self.role.addItem(label, role)
         self.role_label = QLabel('Picture')
@@ -238,8 +243,8 @@ class EmuMoviesDialog(QDialog):
         if self.picker.key == 'game' and game is None:
             raise ValueError('Choose a game above, or switch to One system.')
         if self.kind == 'bezel':
-            if system not in CLASSIC:
-                raise ValueError('Choose NES or SNES for a managed bezel. For other systems, choose Screen overlay.')
+            if system not in (NES, SNES):
+                raise ValueError('Choose NES or SNES for a managed bezel.')
             if game:
                 target = self.picker.target()
                 if display_editions(game).get(target.local_file_id) != target.rom:
@@ -421,18 +426,7 @@ class EmuMoviesDialog(QDialog):
             return
         self._lock('Sign in on EmuMovies. After signing in, choose Browse selected media there.')
         process = self.process = QProcess(self)
-        environment = QProcessEnvironment()
-        system = QProcessEnvironment.systemEnvironment()
-        for key in ('HOME', 'USER', 'LOGNAME', 'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY',
-                    'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'XDG_DATA_DIRS',
-                    'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'LC_ALL', 'GDK_SCALE', 'GDK_DPI_SCALE'):
-            if system.contains(key):
-                environment.insert(key, system.value(key))
-        environment.insert('PATH', '/usr/bin:/bin')
-        process.setProcessEnvironment(environment)
-        process.setStandardInputFile(QProcess.nullDevice())
-        process.setStandardOutputFile(QProcess.nullDevice())
-        process.setStandardErrorFile(QProcess.nullDevice())
+        member_session.configure(process)
         process.errorOccurred.connect(self.browser_error)
         process.finished.connect(self.browser_finished)
         process.start('/usr/bin/python3', ['-IB', str(Path(emumovies_browser.__file__).absolute()),

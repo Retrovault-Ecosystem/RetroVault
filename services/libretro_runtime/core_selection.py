@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from services.library.core_mapper import CoreMapper
 
 from .core_acquisition import PinnedCoreArtifact
-from .core_profiles import CoreBuildPin, CoreProfile, core_profile_for
+from .core_profiles import CoreBuildPin, CoreProfile, core_profile_for, profile_for_artifact, route_key
 from .launch_boundary import LaunchPlan, canonical, digest, hex_digest
 from .models import LaunchRequest
 
@@ -36,7 +36,11 @@ class DirectCoreCandidate:
 
     @property
     def profile(self) -> CoreProfile:
-        return core_profile_for(self.platform_id)
+        return profile_for_artifact(self.platform_id, self.core)
+
+    @property
+    def route(self) -> str:
+        return route_key(self.platform_id, self.profile.core_id)
 
     @property
     def sha256(self) -> str:
@@ -139,11 +143,12 @@ def select_direct_candidate(
     must establish the content observation. The caller supplies the approved
     core metadata, and staging must still verify the actual bytes.
     """
-    profile = core_profile_for(platform_id)
+    primary = core_profile_for(platform_id)
     if type(selected_edition) is not dict:
         raise TypeError('Expected the explicit Phase 4 edition selection.')
     if type(content) is not ResolvedContent or type(core) is not PinnedCoreArtifact:
         raise TypeError('Expected resolved content and a pinned core artifact.')
+    profile = profile_for_artifact(platform_id, core)
 
     source = selected_edition.get('rom')
     edition_id = selected_edition.get('local_file_id')
@@ -166,6 +171,12 @@ def select_direct_candidate(
     if PurePosixPath(content.path).suffix.lower() not in profile.content_suffixes:
         raise ValueError('Content suffix is incompatible with the selected platform.')
 
-    if core.filename != profile.filename or CoreMapper().get_core(platform_id) != profile.filename:
+    # Several systems have a separate verified player in the desktop
+    # service. The Phase 4 mapping still identifies the RetroArch choice.
+    legacy = {
+        'platform.sega.sg1000': 'genesis_plus_gx_libretro.so',
+        'platform.nintendo.n64': 'mupen64plus_next_libretro.so',
+    }.get(platform_id, primary.filename)
+    if core.filename != profile.filename or CoreMapper().get_core(platform_id) != legacy:
         raise ValueError('Pinned core is incompatible with the selected platform.')
     return DirectCoreCandidate(platform_id, edition_id, content, core)

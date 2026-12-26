@@ -19,6 +19,7 @@ _SYMBOLS = {
     "Systems": '<path d="M7 6h10q3 0 4 5l1 6c.4 3-2 4-4 2l-3-3H9l-3 3c-2 2-4.4 1-4-2l1-6q1-5 4-5Z'
                ' M6 11h4m-2-2v4m7-1h.3m2.2-2.5h.3"/>',
     "Playlists": '<path d="M3 5h17M3 10h10M3 15h7M3 20h7M15 13l6 4-6 4Z"/>',
+    "Catalog": '<circle cx="12" cy="12" r="9"/><path d="m16.5 7.5-3 6-6 3 3-6Z"/>',
     "Overlays": '<path d="M4 8V4h4m8 0h4v4m0 8v4h-4M8 20H4v-4"/>'
                 '<rect x="7" y="8" width="10" height="8" rx="1"/>',
     "RetroVault Visuals": '<path d="M12 3l10 5-10 5L2 8ZM2 12l10 5 10-5M2 16l10 5 10-5"/>',
@@ -27,6 +28,7 @@ _SYMBOLS = {
                '<circle cx="20" cy="16" r="2"/>',
     "RetroArch": '<rect x="5" y="5" width="14" height="14" rx="2"/>'
                  '<path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/>',
+    "Core Manager": '<path d="M5 3h14v13l-4 5H9l-4-5ZM8 3v6h8V3M9 16v4m3-4v4m3-4v4"/>',
     "Settings": '<circle cx="12" cy="12" r="3"/>'
                 '<path d="M10 3h4l.6 2.3 1.8.9 2.2-.6 2 3.4-1.7 1.7v2.6l1.7 1.7-2 3.4-2.2-.6'
                 '-1.8.9L14 21h-4l-.6-2.3-1.8-.9-2.2.6-2-3.4 1.7-1.7v-2.6L3.4 9l2-3.4 2.2.6 1.8-.9Z"/>',
@@ -75,12 +77,12 @@ LIBRARY, MEDIA, SETTINGS = "Library", "RetroVault Visuals", "Settings"
 WORKSPACES = {
     LIBRARY: ("My Games", "Game Library", "Browse games, systems and playlists"),
     MEDIA: ("Game Visuals", "Media", "Open media packs, artwork, themes, borders, videos and sounds"),
-    SETTINGS: ("Configuration", "Settings", "Manage settings and browse RetroArch cores"),
+    SETTINGS: ("Configuration", "Settings", "Manage settings, players and cores"),
 }
 SHORTCUTS = {
     LIBRARY: "Alt+1", "Systems": "Alt+2", "Playlists": "Alt+3",
     "Overlays": "Alt+4", MEDIA: "Alt+5", "Shaders": "Alt+6",
-    "RetroArch": "Alt+7", SETTINGS: "Ctrl+,",
+    "RetroArch": "Alt+7", "Catalog": "Alt+8", SETTINGS: "Ctrl+,",
 }
 
 

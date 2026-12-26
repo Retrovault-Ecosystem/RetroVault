@@ -62,6 +62,25 @@ def test_missing_source_does_not_replace_library(controller):
     assert controller.get_games()==games
 
 
+def test_absent_saved_subfolder_does_not_hide_available_games(controller, tmp_path):
+    from config import ConfigLoader, ConfigWriter
+    settings = ConfigLoader().load()['library']['sources']
+    saved = settings + [dict(id='old', name='Old games', type='local', enabled=True,
+                             path=str(tmp_path / 'roms' / 'My old directory'))]
+    ConfigWriter().update({'library': {'sources': saved}})
+    for kind in ('startup', 'refresh'):
+        result = controller.prepare_discovery(controller.discovery_request(kind), DiscoveryControl())
+        assert result.unavailable == ('Old games',)
+        event = controller.publish_discovery(result)
+        assert '1 game folder offline' in event['warning']
+        assert [item.name for item in controller.get_games()] == ['Alpha']
+        assert ConfigLoader().load()['library']['sources'] == saved
+    # A non-directory is an error, not evidence that a drive is offline.
+    (tmp_path / 'roms' / 'My old directory').write_text('wrong')
+    with pytest.raises(ValueError, match='not a directory'):
+        controller.prepare_discovery(controller.discovery_request('refresh'), DiscoveryControl())
+
+
 def test_cancel_during_hashing_does_not_write(controller):
     before=durable(controller)
     control=DiscoveryControl()

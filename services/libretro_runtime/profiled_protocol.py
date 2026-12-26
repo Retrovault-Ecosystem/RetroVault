@@ -4,6 +4,7 @@ import json
 import struct
 
 from .launch_boundary import digest, hex_digest
+from .pcm_resample import supported_rate
 from .profiled_request import ProfiledWorkerPlan
 from .protocol import Transcript, _validate_envelope, _validate_ready_av, pairs, validate as validate_v1
 
@@ -26,8 +27,7 @@ def validate(message):
             raise ValueError('Profiled CONFIGURE requires only the frozen plan digest')
     elif kind == 'READY':
         if (payload.keys() != _READY_FIELDS or not hex_digest(payload['plan_sha256'])
-                or not hex_digest(payload['options_sha256']) or type(payload['source_sample_rate']) is not int
-                or payload['source_sample_rate'] not in (32040, 44100, 48000)):
+                or not hex_digest(payload['options_sha256']) or not supported_rate(payload['source_sample_rate'])):
             raise ValueError('Invalid profiled READY bindings')
         _validate_ready_av(payload)
     else:
@@ -84,7 +84,7 @@ class ProfiledTranscript(Transcript):
         self.plan_sha256 = expected_plan_sha256
         self._expected_options = dict(plan.request.expected_options)
         self._options_sha256 = _options_digest(self._expected_options)
-        self._source_rate = plan.request.profile.sample_rate_hz
+        self._profile = plan.request.profile
 
     def observe(self, direction, message):
         validate(message)
@@ -93,13 +93,14 @@ class ProfiledTranscript(Transcript):
             raise ValueError('Profiled CONFIGURE differs from the frozen worker plan')
         if kind == 'READY' and (payload['plan_sha256'] != self.plan_sha256
                                 or payload['options_sha256'] != self._options_sha256
-                                or payload['source_sample_rate'] != self._source_rate):
+                                or payload['source_sample_rate'] != self._profile.audio_rate(payload['fps'])):
             raise ValueError('Profiled READY differs from the frozen plan and observations')
         self._observe_validated(direction, message)
 
     def ready_payload(self, *, options, source_rate, fps, width, height):
-        if type(options) is not dict or options != self._expected_options or source_rate != self._source_rate:
+        if (type(options) is not dict or options != self._expected_options
+                or source_rate != self._profile.audio_rate(fps)):
             raise ValueError('Profiled startup observations differ from the reviewed request')
         return {'plan_sha256': self.plan_sha256, 'options_sha256': _options_digest(options),
-                'source_sample_rate': int(source_rate), 'sample_rate': 48000,
+                'source_sample_rate': self._profile.audio_rate(fps), 'sample_rate': 48000,
                 'fps': fps, 'width': width, 'height': height}

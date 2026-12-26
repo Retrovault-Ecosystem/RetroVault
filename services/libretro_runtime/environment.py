@@ -1,7 +1,7 @@
 """D1 environment allowlist. Interface availability is not option existence."""
 import ctypes as C
 import math
-from .abi import Geometry, Variable
+from .abi import AVInfo, Geometry, Variable
 from .models import OVERRIDES
 
 
@@ -33,9 +33,10 @@ def valid_av(av, *, source_rate=48000):
         raise ValueError('Unsupported timing or sample rate')
 
 class Environment:
-    def __init__(self, request, video, *, update_geometry=None, expected_options=None):
+    def __init__(self, request, video, *, update_geometry=None, expected_options=None, update_dac=None):
         self.request, self.video = request, video
         self.update_geometry = update_geometry
+        self.update_dac = update_dac
         self.exact_options = expected_options is not None
         self.overrides = dict(OVERRIDES if expected_options is None else expected_options)
         self.values = {key: C.create_string_buffer(value.encode()) for key, value in self.overrides.items()}
@@ -131,6 +132,11 @@ class Environment:
             width, height, aspect = geometry.base_width, geometry.base_height, geometry.aspect_ratio
             valid_geometry(width, height, aspect, max_width=1024, max_height=1024)
             self.update_geometry(width, height, aspect)
+            return True
+        if command == 32 and self.update_dac is not None:
+            if not pointer:
+                raise ValueError('Null AV update')
+            self.update_dac(C.cast(pointer, C.POINTER(AVInfo)).contents)
             return True
         if command in (32, 37):
             raise ValueError('Dynamic AV reconfiguration is outside the fixed D1 session')

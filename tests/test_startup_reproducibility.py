@@ -154,7 +154,7 @@ def test_explicit_primary_source_wins_over_automatic_discovery(tmp_path, monkeyp
     primary = tmp_path / 'chosen.cfg'
     primary.write_text('video_driver = "gl"\n')
     runtime = tmp_path / 'runtime.json'
-    runtime.write_text(json.dumps({'retroarch': {'primary_config': str(primary)}}))
+    runtime.write_text(json.dumps({'retroarch': {'primary_config': str(primary), 'executable': '/usr/bin/true'}}))
     report = check_startup(ConfigLoader(runtime_file=runtime))
     assert report.paths['primary_config'] == str(primary)
 

@@ -14,6 +14,7 @@ from config import ConfigWriter
 from services import media_catalog as catalog
 from services.artwork.catalog import Target, Stopped
 from services.artwork.collection import key_for
+from services.emulators.models import GAME_GEAR, GENESIS, MASTER_SYSTEM, SG1000
 from services.library.models import Game
 from services.media_paks import NES, SNES, SOURCES, PICTURES, frame_id, game_display, media_config
 from ui.pages import media_downloads
@@ -239,6 +240,67 @@ def test_changed_index_and_game_refuse_the_download(ui, monkeypatch):
     assert 'changed' in page.notice.text() and page.isVisible()
 
 
+@pytest.mark.parametrize('system', [NES, SNES, GENESIS, MASTER_SYSTEM, GAME_GEAR, SG1000])
+def test_installed_game_offers_preview_without_network_then_apply_only_to_this_file(ui, system):
+    from services.media_paks import DISPLAY_SYSTEMS, install_bezel, installed_bezel
+    page, game, browser = ui
+    assert 'day' in PICTURES[system] and system in catalog.FRAMES
+    assert catalog.LICENSES[system].endswith('/bezelproject-' + catalog.FRAMES[system][0])
+    game.rvdb_platform_id = system
+    data = frame()
+    before = page.preferences.config()
+    digest = install_bezel(system, game.local_file_id, data)
+    assert digest == sha256(data).hexdigest()
+    assert install_bezel(system, game.local_file_id, data) == digest
+    assert installed_bezel(system, 'other') == ''
+    assert installed_bezel(NES if system != NES else SNES, game.local_file_id) == ''
+    page.select('Bezels')
+    assert DISPLAY_SYSTEMS[system] in page.games.currentText()
+    assert page.frame.text() == 'Preview game bezel'
+    page.frame.click()
+    panel = page.media.bezels
+    assert not page.worker and panel.edition == game.local_file_id
+    assert panel.mode.currentData() == 'game' and panel.preview.frame
+    assert panel.download.isHidden() and page.preferences.config() == before
+    panel.apply.click()
+    result = page.preferences.config()
+    assert game_display(result, system, game.local_file_id).frame == digest
+    assert not game_display(result, system, 'other').customized and not frame_id(result, system)
+    panel.load()
+    assert panel.mode.currentData() == 'game' and not panel.apply.isEnabled()
+    browser.assert_not_called()
+
+
+def test_changed_downloaded_bezel_never_turns_preview_into_download(ui):
+    from services.media_paks import install_bezel, _image_folder
+    page, game, _ = ui
+    before = page.preferences.config()
+    install_bezel(NES, game.local_file_id, frame())
+    page.select('Bezels')
+    ref, = (_image_folder() / 'games').iterdir()
+    ref.unlink()
+    page.frame.click()
+    assert not page.worker and 'changed' in page.notice.text()
+    assert page.frame.text() == 'Get game bezel' and page.preferences.config() == before
+
+
+def test_console_collection_opens_a_valid_preview_after_browsing_other_systems(ui):
+    from services.emulators.models import GB
+    page, game, browser = ui
+    page.reject()
+    media = page.media
+    before = page.preferences.config()
+    media.tabs.setCurrentWidget(media.bezels)
+    console = media.bezels.console
+    console.setCurrentIndex(console.findData(GB))
+    assert media.bezels.mode.findData('day') < 0
+    media.show_packs()
+    media.shelf.cards['duimon'].click()
+    assert console.currentData() in PICTURES and media.bezels.mode.currentData() == 'day'
+    assert not media.bezels.pending and page.preferences.config() == before
+    browser.assert_not_called()
+
+
 @pytest.mark.parametrize('system', [NES, SNES])
 def test_duimon_explicit_preview_choices_have_distinct_pins(ui, system):
     page, _, _ = ui
@@ -320,8 +382,9 @@ def test_pack_shelf_opens_every_collection_without_implicit_transfers(ui):
     media, shelf = page.media, page.media.shelf
     start = page.preferences.config()
     assert window.workspaces.title.text() == 'Media'
-    assert len(shelf.cards) == len(EXTRAS) + 4
-    for index, expected in ((1, 4), (2, len(EXTRAS)), (0, len(shelf.cards))):
+    assert shelf.system_cards == {'local/platform.arcade', 'local/libretro.snk.neo.geo'}
+    assert len(shelf.cards) == len(EXTRAS) + 6
+    for index, expected in ((1, 6), (2, len(EXTRAS)), (0, len(shelf.cards))):
         shelf.filter.setCurrentIndex(index)
         assert sum(c.isVisible() for c in shelf.cards.values()) == expected
     shelf.search.setText('emuMOVIES')
@@ -348,6 +411,10 @@ def test_pack_shelf_opens_every_collection_without_implicit_transfers(ui):
             assert page.isVisible() and page.GROUPS[page.stack.currentIndex()] == groups[key]
             assert not page.worker
             page.reject()
+        elif key in shelf.system_cards:
+            assert media.bezels.isVisible() and media.bezels.console.currentData() == key[6:]
+            assert media.bezels.mode.currentData() == 'classic' and media.bezels.preview.frame
+            assert media.bezels.download.isHidden()
         elif key.startswith('local/'):
             assert media.title_label.text() == key[6:] and media.included.isVisible()
             assert len(media.visual_list) == 2

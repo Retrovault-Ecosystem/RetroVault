@@ -263,7 +263,7 @@ CORE_NAMES = {
     'prosystem': 'ProSystem',
     'puae': 'PUAE',
     'puae2021': 'PUAE 2021',
-    'puzzlescript': 'puzzlescript',
+    'puzzlescript': 'PuzzleScript',
     'px68k': 'PX68k',
     'qemu': 'QEMU',
     'quasi88': 'QUASI88',

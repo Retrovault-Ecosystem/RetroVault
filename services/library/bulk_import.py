@@ -51,6 +51,8 @@ class BulkImporter:
         source_id="bulk-import",
         source_name="Bulk Import",
         control=None,
+        inventory=None,
+        rom_choices=None,
     ):
         source_path = (
             Path(path)
@@ -64,6 +66,7 @@ class BulkImporter:
             enabled=True,
             type="local",
             path=str(source_path),
+            rom_choices=rom_choices or {},
         )
 
         problems = self.validator.validate(
@@ -76,9 +79,10 @@ class BulkImporter:
                 + "; ".join(problems)
             )
 
-        scanned = self.scanner.scan(
-            source, **({"control": control} if control is not None else {})
-        )
+        arguments = {} if control is None else {'control': control}
+        if inventory is not None:
+            arguments['inventory'] = inventory
+        scanned = self.scanner.scan(source, **arguments)
 
         games = []
         identities = set()

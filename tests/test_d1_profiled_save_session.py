@@ -9,6 +9,7 @@ from services.libretro_runtime.core_profiles import CoreBuildPin
 from services.libretro_runtime.core_selection import ResolvedContent, select_direct_candidate
 from services.libretro_runtime.profiled_request import ProfiledCoreRequest
 from services.libretro_runtime.save_storage import (
+    _DESKTOP_SAVE_PREDECESSORS,
     DirectSaveBinding, DirectSaveSession, DirectSaveStore, SaveIntegrityError, SavePublicationUncertain,
 )
 
@@ -91,12 +92,13 @@ def test_desktop_playtime_update_reads_exact_predecessor_without_overwriting_it(
 
 @pytest.mark.parametrize('existed', [True, False])
 @pytest.mark.parametrize('kind,slot', [('sram', None), ('state', 7)])
-def test_first_write_cannot_shadow_later_predecessor_progress(tmp_path, existed, kind, slot):
+@pytest.mark.parametrize('pair', _DESKTOP_SAVE_PREDECESSORS)
+def test_first_write_cannot_shadow_later_predecessor_progress(tmp_path, existed, kind, slot, pair):
     from services.libretro_runtime import save_storage
 
     candidate = selection()
     plan = plan_for(candidate)
-    (tree, worker), = save_storage._DESKTOP_SAVE_PREDECESSORS
+    tree, worker = pair
     current = replace(plan, runtime_tree_sha256=tree, worker_source_sha256=worker)
     prior_tree, prior_worker = save_storage._DESKTOP_SAVE_PREDECESSORS[tree, worker]
     prior = binding(candidate, replace(plan, runtime_tree_sha256=prior_tree, worker_source_sha256=prior_worker))
@@ -117,6 +119,38 @@ def test_first_write_cannot_shadow_later_predecessor_progress(tmp_path, existed,
     assert store.load(binding(candidate, current), kind, slot=slot) is None
     assert store.load(prior, kind, slot=slot) == b'newest'
     assert not list(root.rglob('*.partial'))
+
+
+@pytest.mark.parametrize('kind,slot', [('sram', None), ('state', 3)])
+def test_empty_intermediate_slot_created_after_old_save_is_read(tmp_path, kind, slot):
+    from services.libretro_runtime import desktop_sandbox
+
+    candidate = selection()
+    tree = sha256(desktop_sandbox._runtime()).hexdigest()
+    worker = sha256((desktop_sandbox._ROOT / 'desktop_worker.py').read_bytes()).hexdigest()
+    pairs = [(tree, worker)]
+    while pairs[-1] in _DESKTOP_SAVE_PREDECESSORS:
+        previous = _DESKTOP_SAVE_PREDECESSORS[pairs[-1]]
+        assert previous not in pairs
+        pairs.append(previous)
+    assert len(pairs) >= 3
+    plans = [replace(plan_for(candidate), runtime_tree_sha256=t, worker_source_sha256=s) for t, s in pairs]
+    current = plans[0]
+    root = tmp_path/'private'
+    root.mkdir(mode=0o700)
+    store = DirectSaveStore(root)
+    original = binding(candidate, plans[-1])
+    middle = binding(candidate, plans[1])
+    store.store(original, kind, b'original', slot=slot)
+    active = DirectSaveSession(store, candidate, current, expected_plan_sha256=current.sha256)
+    scope = dict(run_id=current.request.run_id, plan_sha256=current.sha256, kind=kind, slot=slot)
+    assert active.load(**scope) == b'original'
+    store.store(middle, kind, b'newer', slot=slot)
+    with pytest.raises(SaveIntegrityError, match='another session'):
+        active.publish(b'older', **scope)
+    assert store.load(binding(candidate, current), kind, slot=slot) is None
+    assert store.load(middle, kind, slot=slot) == b'newer'
+    assert store.load(original, kind, slot=slot) == b'original'
 
 
 def test_save_bytes_round_trip_across_runs_and_archive_cache_paths(tmp_path):

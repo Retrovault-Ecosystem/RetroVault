@@ -6,7 +6,7 @@ import re
 from PyQt6.QtCore import QEventLoop, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-from services.artwork.catalog import Stopped
+from services.artwork.catalog import MissingMedia, Stopped
 
 
 def request_for(url, validator=''):
@@ -100,8 +100,8 @@ class Fetch:
                 raise Stopped('The provider is limiting requests. Try again later.')
             if status == 304 and validator and not contents and reply.error() == QNetworkReply.NetworkError.NoError:
                 return None, validator
-            if status == 404:
-                raise ValueError('The selected item is no longer available.')
+            if status in (404, 410):
+                raise MissingMedia('The selected item is no longer available.')
             if status != 200 or reply.error() != QNetworkReply.NetworkError.NoError:
                 raise Stopped('Could not reach the media provider. Your local files are safe.')
             size = bytes(reply.rawHeader(b'Content-Length'))

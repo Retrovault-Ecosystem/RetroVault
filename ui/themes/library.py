@@ -419,8 +419,58 @@ def library_stylesheet():
     return (
         _library_base_stylesheet()
         + library_variant_launcher_stylesheet()
+        + import_versions_stylesheet()
         + library_cheat_studio_stylesheet()
     )
+
+
+def import_versions_stylesheet():
+    return """
+QDialog#ImportVersions QLabel#ImportField {
+    color: #b5cbe3; font-size: 13px; font-weight: 600;
+}
+QDialog#ImportVersions QLineEdit#ImportSearch {
+    font-size: 13px; padding: 6px 9px;
+}
+QDialog#ImportVersions QPushButton {
+    font-size: 13px; padding: 7px 10px;
+}
+QDialog#ImportVersions QPushButton:focus {
+    border-color: #8ce1f6;
+}
+QDialog#ImportVersions QPushButton#ImportFilter {
+    text-align: left; padding: 7px 22px 7px 9px;
+}
+QDialog#ImportVersions QPushButton:checked,
+QDialog#ImportVersions QPushButton#ImportFilter[active="true"] {
+    color: #b4f3ff; border-color: #55c7e8; background-color: #133955;
+}
+QDialog#ImportVersions QPushButton#ImportFilter::menu-indicator {
+    image: url(vaulticons:chevron.svg); width: 13px; height: 13px;
+    subcontrol-position: center right; right: 9px;
+}
+QTableView#ImportTable {
+    background-color: #0e1825; alternate-background-color: #101d2c;
+    selection-background-color: #133955; selection-color: #f4f9ff;
+    border: 1px solid #284157; border-radius: 7px; font-size: 13px;
+}
+QTableView#ImportTable::item { padding: 3px; }
+QTableView#ImportTable QHeaderView::section {
+    background-color: #192b40; color: #ccddf3; font-size: 12px;
+    font-weight: 700; padding: 8px 6px; border: 0; border-bottom: 1px solid #2c4760;
+}
+QTableView#ImportTable::indicator { width: 17px; height: 17px; }
+QLabel#ImportPath { color: #bcd5e8; font-size: 13px; }
+QLabel#ImportCount { color: #e4eef9; font-size: 13px; font-weight: 600; }
+QDialog#ImportVersions QPushButton#ImportAccept:enabled {
+    background-color: #55c7e8; color: #081421; border: 1px solid #75d7f4;
+    padding: 8px 16px; font-weight: 700;
+}
+QDialog#ImportVersions QPushButton#ImportAccept:enabled:hover,
+QDialog#ImportVersions QPushButton#ImportAccept:focus {
+    background-color: #83dcf8; border-color: #d3f5ff;
+}
+"""
 
 
 def library_cheat_studio_stylesheet():

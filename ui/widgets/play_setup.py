@@ -5,7 +5,7 @@ from PyQt6.QtCore import QObject, QThreadPool, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy
 
-from services.emulators.models import DIRECT, RETROARCH, SNES9X
+from services.emulators.models import DIRECT, RETROARCH, SNES9X, UNAVAILABLE
 from services.emulators.play_setup import SetupIssue, inspect_setup, target
 from ui.library.widgets.game_card import short_system
 from ui.sidebar import setup_marker
@@ -174,11 +174,20 @@ class PlaySetup(QObject):
     def _navigate(self, issue):
         if not issue:
             return
-        if issue.catalog:
+        if issue.system and 'Core Manager' in self.pages.pages:
+            manager = self.pages.pages['Core Manager']
+            self.pages.show_page('Core Manager')
+            manager.search.clear()
+            manager.system_filter.setCurrentIndex(manager.system_filter.findData(issue.system))
+            manager.scope.setCurrentIndex(manager.scope.findData('direct'))
+            return
+        if issue.catalog and issue.backend == RETROARCH and 'RetroArch' in self.pages.pages:
             self.pages.show_page('RetroArch')
             return
         settings = self.settings
         group = {DIRECT: settings.managed_group, SNES9X: settings.standalone_group,
-                 RETROARCH: settings.runtime_group}[issue.backend]
+                 UNAVAILABLE: settings.managed_group, RETROARCH: settings.runtime_group}[issue.backend]
+        if group is settings.runtime_group and not settings.has_retroarch:
+            group = settings.managed_group
         self.pages.show_page('Settings')
         settings.jump_to_section(settings.section_picker.findText(group.title()))

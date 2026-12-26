@@ -1,16 +1,25 @@
 # RetroVault
 
-**Application status · 19 December 2026.** [Managed Libretro](docs/managed_libretro.md)
-is available for NES and SNES in regular RetroVault. Existing console preferences
-are retained. New profiles default to RetroArch. Core acquisition requires an
-explicit user action. See [application safeguards and verification](docs/project_audit_2026_11_02.md#concurrent-changes)
+**Application status · 26 December 2026.** Open [Core Manager](docs/managed_libretro.md#core-manager)
+in regular RetroVault to play Sega Genesis, Master System, NES, SNES and other
+[tested systems](qualification/d1/core-expansion/README.md) directly. Existing
+preferences are retained. Managed Libretro is preferred on supported systems.
+RetroArch settings appear only when RetroArch is installed. Choose a core
+now or [set it up on first Play](docs/managed_libretro.md#first-play).
+Play automatically installs a missing recommended core from a verified source.
+Installed cores work offline. Importing or browsing never downloads a core.
+See [application safeguards and verification](docs/project_audit_2026_11_02.md#concurrent-changes)
 for the current audit, including the remaining distribution decisions.
 
-In **Game Library**, switch between Games, Systems and Playlists. When a game
+In **Game Library**, switch between Games, Systems, Playlists and the
+[Catalog](docs/gui.md#browse-the-game-catalog). Explore other titles without
+adding them to your games. Only a matching front cover is offered for each
+catalog entry. Conflicting images are skipped. **Saved covers** lets you
+browse your local pictures offline. When a game
 has several versions, **Play** lets you choose the file from one card.
 Open **Media** for packs, artwork, themes, bezels, overlays, filters,
 videos, sounds and creators. Open **Settings**
-for configuration and the RetroArch core guide. Use the centered **How do I…?**
+for configuration and Core Manager. Use the centered **How do I…?**
 button or the [RetroVault desktop guide](docs/gui.md) for help.
 
 Current roadmap: **USQE — Usability, Scale and Qualified Expansion**.
@@ -39,10 +48,10 @@ or external integration is currently qualified. No new roadmap is started by M14
 
 RetroVault is a Linux-first desktop application designed to manage, organize, customize, and enhance retro gaming collections.
 
-Built around RetroArch, ES-DE, and the Linux gaming ecosystem, RetroVault provides a unified interface for:
+RetroVault supports the Linux gaming ecosystem with these features.
 
 - ROM library management
-- RetroArch core detection
+- Managed Libretro cores and optional RetroArch detection
 - Game metadata
 - Artwork management
 - Overlays and bezels
@@ -65,7 +74,7 @@ Built around RetroArch, ES-DE, and the Linux gaming ecosystem, RetroVault provid
 - Artwork support
 - [Save backups and recovery](docs/configuration_startup.md#saves-and-recovery) for individual cartridge editions
 
-## RetroArch Integration
+## Players and cores
 
 - Core management
 - Launch configuration
@@ -73,9 +82,10 @@ Built around RetroArch, ES-DE, and the Linux gaming ecosystem, RetroVault provid
 - Shader support
 - Overlay support
 
-For direct NES and SNES play, open [Settings → Managed Libretro](docs/managed_libretro.md)
-in RetroVault. RetroArch remains the default. The optional backend uses a
-separate worker per game and shares compatible cores and saves with the Desktop Trial.
+For direct play, open [Settings → Core Manager](docs/managed_libretro.md#core-manager).
+Managed Libretro uses a separate worker per game
+and shares compatible NES and SNES cores and saves with the Desktop Trial.
+If you install RetroArch, reopen RetroVault to choose it in Settings.
 
 ## Customization
 
@@ -83,6 +93,14 @@ Select a game and choose **Media…** to open [Media Studio](docs/gui.md#media-s
 Choose pictures, clips, bezels, overlays and filters for your games and systems.
 Menu themes and sounds apply across RetroVault. **Show before play** is optional.
 Press **F1** in the main window for step-by-step help.
+
+In [**Media Studio → Download media…**](docs/gui.md#download-media-by-system),
+pick a source, check one or more systems and media types, then choose **Download**.
+Select **GitHub** for system and game bezels and overlays. RetroVault reuses
+matching pictures already on disk, even when you request a different format.
+RetroVault matches and stores the files for you. Public collections work without
+an account. EmuMovies lets you sign in once and confirm each requested pack on
+its website. **Details** shows what was added or skipped.
 
 Open **Game Library → Artwork…** to [find missing images, turn a 3D box
 or refresh one game](docs/gui.md#library-artwork). Local pictures work
@@ -128,7 +146,7 @@ Built with:
 
 - Python
 - PyQt6
-- RetroArch
+- Libretro and optional RetroArch
 - Linux
 
 ---
@@ -161,7 +179,7 @@ python3 -m venv .venv
 ```
 
 Install `requirements-dev.txt` for tests and artwork tooling. Fresh defaults do not
-scan personal ROM directories. Configure sources, cores and RetroArch in Settings.
+scan personal ROM directories. Configure sources and cores in Settings.
 An absolute path to `app.py` can be launched from another working directory.
 
 For an offline application regression run using the existing development environment

@@ -7,10 +7,13 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QProgressB
                              QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
 from services import file_guard
-from services.artwork.catalog import Target
+from services.emumovies import overlay_folder
+from services.artwork.catalog import Stopped, Target
+from services.media_borders import LocalPictures
 from services.artwork.collection import key_for
-from services.media_catalog import BOX_PACKS, HQ_HELP, LICENSES, THEME, CUES, SOUNDS, game_frame, installed, obtain, read
-from services.media_paks import CLASSIC, CONSOLES, SOURCES, display_editions, media_config
+from services.media_catalog import BOX_PACKS, FRAMES, HQ_HELP, LICENSES, THEME, CUES, SOUNDS, game_frame, installed, obtain, read
+from services.media_paks import (CONSOLES, DISPLAY_SYSTEMS, SOURCES, display_editions, installed_bezel,
+                                frame_data, media_config, overlay_picture)
 from ui.library.artwork_jobs import root
 from ui.library.widgets.studio_targets import current_card, edition_for, file_key
 from ui.pages.artwork import ArtworkDialog, _combo
@@ -125,8 +128,11 @@ class MediaDownloads(QDialog):
         self.resize(820, 570)
         self.setMinimumSize(610, 415)
         self.window_owner, self.media, self.preferences, self.jobs = window, media, preferences, jobs
+        if not media.has_retroarch:
+            self.GROUPS = tuple(group for group in self.GROUPS if group != 'Overlays')
         self.worker = None
         self.emumovies = None
+        self.sources = None
         self._origin = (None, None, '')
         self.closing = False
         self.sound = MenuSound(self, preferences.config())
@@ -136,14 +142,13 @@ class MediaDownloads(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 16)
         layout.setSpacing(12)
-        badge = QLabel('Optional downloads')
-        badge.setObjectName('PakKicker')
-        badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.sources_button = _button('Download by system…', 'Choose several systems and media types at once.',
+                                      self._from_systems, True)
         self.emumovies_button = _button('EmuMovies…', 'Sign in privately or choose an existing pack. '
-                                        'Review your selection before adding files.', self._from_catalog, True)
+                                        'Review your selection before adding files.', self._from_catalog)
         title = _label('Get media', 'PakTitle')
         title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        _row(layout, title, badge, self.emumovies_button)
+        _row(layout, title, self.sources_button, self.emumovies_button)
         self.stack = QStackedWidget()
         self.sections = {}
         self.buttons = {}
@@ -229,23 +234,24 @@ class MediaDownloads(QDialog):
             self._included(body, 'Four built-in themes', 'Try the original RetroVault colors offline.',
                            'Themes', self.media.themes)
         elif group == 'Bezels':
-            card = self._block(body, 'The Bezel Project   /   NES + SNES', 'A custom border for one game',
-                               'Pick a Library game. RetroVault checks a public picture list, then downloads one '
-                               'matching PNG for preview. No installer runs. Choose Use this frame to keep it.')
+            card = self._block(body, 'The Bezel Project', 'A custom border for one game',
+                               'Choose a game for NES, SNES, Genesis, Master System, Game Gear or SG-1000. '
+                               'Preview a downloaded bezel or get one matching image. Choose Use this frame to apply it.')
             self.games = _combo('Game for the bezel')
             self.games.setEditable(True)
             self.games.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             self.games.completer().setFilterMode(Qt.MatchFlag.MatchContains)
             self.games.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-            self.games.lineEdit().setPlaceholderText('Search NES and SNES games')
+            self.games.lineEdit().setPlaceholderText('Search your games')
             card.addWidget(self.games)
-            self.frame = _button('Get game bezel', 'Fetch one image and preview it. A border is saved only '
-                                 'for this game file in Managed Libretro.', self._frame, True)
+            self.frame = _button('Get game bezel', 'Find a frame for this game.', self._frame, True)
+            self.local_offer = ''
+            self.games.currentIndexChanged.connect(self._bezel_offer)
             _row(card, self.frame, _button('View collection ↗', 'Visit The Bezel Project on GitHub.',
                                           self._frame_source), None)
             card.addWidget(_label('Up to 4 MB for the list plus one picture up to 24 MB. Availability varies by game.'))
-            self._included(body, 'Duimon  ·  Console frames', 'Six day and night pictures each for NES and SNES. '
-                           'Choose a style to see its size before downloading.', 'Bezels', self.media.bezels)
+            self._included(body, 'Duimon  ·  Console frames', 'Choose one border for every game on a system. '
+                           'Downloaded frames work offline.', 'Bezels', self.media.bezels)
         elif group == 'Overlays':
             card = self._block(body, 'Orionsangel   /   Duimon   /   EmuMovies', 'Console art and screen effects',
                                'Get a picture for the space around a game, or explore TV effects for RetroArch. '
@@ -258,8 +264,8 @@ class MediaDownloads(QDialog):
                          lambda: self._link('emumovies')), None)
             card.addWidget(_label('For Managed Libretro pick a still PNG with a clear center. Multi-file Mega Bezel '
                                   'effects require separate RetroArch setup.'))
-            self._included(body, 'Download a Duimon overlay here', 'Choose a Duimon style in Bezels and press '
-                           'Download for a preview. For an existing PNG, choose My picture and then Choose file.',
+            self._included(body, 'Game and system borders', 'Choose Download by system → GitHub for game or system '
+                           'overlays. Existing pictures are reused. You can also preview your own PNG in Bezels.',
                            'Bezels', self.media.bezels)
         elif group == 'Videos':
             card = self._block(body, 'EmuMovies   /   Video snaps', 'Watch a game before you play',
@@ -345,7 +351,27 @@ class MediaDownloads(QDialog):
 
     def _frame_source(self):
         game = self.games.currentData()
-        self._open_url(LICENSES[game.rvdb_platform_id if game else next(iter(CLASSIC))])
+        self._open_url(LICENSES[game.rvdb_platform_id if game else next(iter(FRAMES))])
+
+    def _bezel_offer(self):
+        self.local_offer = ''
+        index = self.games.currentIndex()
+        if 0 <= index < len(self.editions):
+            try:
+                self.local_offer = installed_bezel(self.games.currentData().rvdb_platform_id, self.editions[index][0])
+            except (ValueError, OSError):
+                # A broken local entry cannot authorize a transfer.
+                self.local_offer = None
+        self.frame.setEnabled(index >= 0 and self.local_offer is not None)
+        if self.local_offer is None:
+            text, tip = 'Check local file', 'The downloaded bezel record is unreadable. No download will start.'
+        elif self.local_offer:
+            text, tip = 'Preview game bezel', 'Open the downloaded frame for this game. No download is needed.'
+        else:
+            text, tip = 'Get game bezel', 'Check a public list and download one matching PNG for preview.'
+        self.frame.setText(text)
+        self.frame.setToolTip(tip)
+        self.frame.setAccessibleDescription(tip)
 
     def _go(self, page):
         self.accept()
@@ -361,6 +387,8 @@ class MediaDownloads(QDialog):
     def select(self, group, *, active=None, file=None, platform=''):
         if self.worker:
             return
+        if group == 'Overlays' and group not in self.buttons:
+            group = 'Bezels'
         for name, button in self.buttons.items():
             button.setChecked(group == name)
         self.stack.setCurrentIndex(self.GROUPS.index(group))
@@ -372,24 +400,25 @@ class MediaDownloads(QDialog):
             self.editions = []
             choice = -1
             system_row = -1
-            for game in sorted((g for g in games if display_editions(g)), key=lambda g: g.name.casefold()):
+            supported = (g for g in games if getattr(g, 'rvdb_platform_id', '') in FRAMES)
+            for game in sorted(supported, key=lambda g: g.name.casefold()):
                 for edition, path in display_editions(game).items():
                     n = self.games.count()
                     if game.rvdb_platform_id == platform and system_row < 0:
                         system_row = n
                     if game is selected and (edition, path) == file_key(file if file is not None else game):
                         choice = n
-                    label = f'{CONSOLES[game.rvdb_platform_id]}  ·  {game.name}   /   {Path(path).name}'
+                    label = f'{DISPLAY_SYSTEMS[game.rvdb_platform_id]}  ·  {game.name}   /   {Path(path).name}'
+                    self.editions.append((edition, path))
                     self.games.addItem(label, game)
                     self.games.setItemData(n, path, Qt.ItemDataRole.ToolTipRole)
-                    self.editions.append((edition, path))
             if active is not None or choice >= 0 or platform:
                 self.games.setCurrentIndex(choice if active is not None or not platform else system_row)
-            self.frame.setEnabled(self.games.count() > 0)
+            self._bezel_offer()
         self._sync()
         self._tell('Choose an item to get it. Links marked ↗ open the creator’s website.')
         if group == 'Bezels' and not self.games.count():
-            self._tell('Add an NES or SNES game to the Library to look for a matching bezel.')
+            self._tell('Add a game from one of the listed systems to look for a matching bezel.')
 
     def show_section(self, group='Themes', *, active=None, file=None, platform=''):
         self._origin = active, file, platform
@@ -424,9 +453,44 @@ class MediaDownloads(QDialog):
             game = self.jobs.library.details.current_game
         self.open_emumovies(group, game, edition, platform)
 
+    def _from_systems(self):
+        group = self.GROUPS[self.stack.currentIndex()]
+        section = {'Artwork': 'art', 'Themes': 'theme', 'Bezels': 'frame', 'Overlays': 'overlay',
+                   'Videos': 'movie', 'Sounds': 'sound'}[group]
+        self.open_sources(self._origin[2], section)
+
+    def open_sources(self, platform='', section='', *, focus=None):
+        if self.closing or self.worker or self.emumovies is not None:
+            return
+        if self.sources is not None:
+            self.sources.raise_()
+            self.sources.activateWindow()
+            return
+        from ui.pages.media_sources import MediaSources
+        dialog = self.sources = MediaSources(self, platform, section, focus=focus)
+        dialog.finished.connect(self._sources_closed)
+        # The window owner outlives a Studio that closes during a Library scan.
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.show()
+        return dialog
+
+    def _sources_closed(self):
+        if self.sources is None or self.sender() is not self.sources:
+            return
+        dialog, self.sources = self.sources, None
+        if not self.closing:
+            if {'overlay', 'game_overlay'} & dialog.added and 'Overlays' in self.GROUPS:
+                self.window_owner.pages.pages['Overlays'].refresh_overlays()
+            if 'video' in dialog.added:
+                self.media.movies.refresh()
+                self.media.movies.folder_changed.emit()
+            self._sync()
+        self.idle.emit()
+
     def open_emumovies(self, group, game=None, edition=None, platform='', *, role=None):
         from ui.pages.emumovies import EmuMoviesDialog
-        if self.closing or self.worker or self.emumovies is not None:
+        if self.closing or self.worker or self.emumovies is not None or self.sources is not None:
             return
         try:
             parent = self if self.isVisible() else self.window_owner
@@ -500,19 +564,48 @@ class MediaDownloads(QDialog):
             current_card(self.jobs.library.all_games, game)
             edition, path = self.editions[self.games.currentIndex()]
             variant = dict(local_file_id=edition, rom=path)
-            target = Target.from_game(edition_for(game, variant))
+            item = edition_for(game, variant)
+            target = Target.from_game(item)
+            if self.local_offer != installed_bezel(target.platform, edition):
+                self._bezel_offer()
+                self._tell('The downloaded bezel changed. Review the new choice.')
+                return
         except (IndexError, OSError, ValueError):
             self._tell('This game changed. Choose it again before downloading.')
             return
+        if self.local_offer:
+            panel = self.media.bezels
+            self._go(panel)
+            if not panel.show_game(item) or panel.edition != edition or panel.installed != self.local_offer:
+                panel.tell('The downloaded bezel changed. Reopen this game.', True)
+                return
+            panel.mode.setCurrentIndex(panel.mode.findData('game'))
+            return
         self.bound_game = (game, key_for(game))
         self.bound_file = (variant, target)
-        self._run('Bezels', lambda fetch, _: game_frame(target, fetch))
+        try:
+            overlays = overlay_folder(self.preferences.config())
+        except ValueError:
+            overlays = None
+
+        def preview(fetch, worker):
+            def guard():
+                if worker.isInterruptionRequested():
+                    raise Stopped('Preview canceled.')
+
+            cached = overlay_picture(target.platform, edition)
+            if cached:
+                return frame_data(target.platform, cached)[0], target.region
+            return game_frame(target, fetch, local=LocalPictures(overlays, guard))
+
+        self._run('Bezels', preview)
 
     def _run(self, kind, task):
         if self.worker or self.closing:
             return
         self._tell('Getting ' + kind.lower() + ' from GitHub…')
         self.stack.setDisabled(True)
+        self.sources_button.setEnabled(False)
         self.emumovies_button.setEnabled(False)
         self.close_button.setDisabled(True)
         self.bar.show()
@@ -529,6 +622,7 @@ class MediaDownloads(QDialog):
         job, self.worker = self.worker, None
         job.deleteLater()
         self.stack.setEnabled(True)
+        self.sources_button.setEnabled(True)
         self.emumovies_button.setEnabled(True)
         self.close_button.setEnabled(True)
         self.bar.hide()
@@ -595,4 +689,6 @@ class MediaDownloads(QDialog):
         self._cancel()
         if self.emumovies is not None:
             self.emumovies.reject()
-        return self.worker is None and self.emumovies is None
+        if self.sources is not None:
+            self.sources.reject()
+        return self.worker is None and self.emumovies is None and self.sources is None

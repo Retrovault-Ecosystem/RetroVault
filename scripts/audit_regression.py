@@ -76,13 +76,16 @@ def _reconcile(result, modules):
             raise ValueError("Excessive suite output")
         stream.seek(max(0, size - 1024))
         lines = stream.read().splitlines()
+    # pytest may print warnings before or after its passed subtest count.
+    # Only these two counters may occur, each at most once.
     summary = re.fullmatch(
-        rb"(\d+) passed(?:, (\d+) subtests? passed)?(?:, \d+ warnings?)? in [0-9.]+s(?: \([0-9:]+\))?",
+        rb"(\d+) passed(?:, (?:\d+ warnings?(?:, (\d+) subtests? passed)?"
+        rb"|(\d+) subtests? passed(?:, \d+ warnings?)?))? in [0-9.]+s(?: \([0-9:]+\))?",
         lines[-1] if lines else b"",
     )
     if not summary or len(cases) != int(summary[1]):
         raise ValueError("Missing or inconsistent pytest summary")
-    subtests = int(summary[2] or 0)
+    subtests = int(summary[2] or summary[3] or 0)
     if (len(suites) != 1 or not cases or len(cases) + subtests != int(suites[0].get("tests", -1))
             or any(suites[0].get(key) != "0" for key in ("errors", "failures", "skipped"))
             or any(item.tag in {"failure", "error", "skipped"} for item in root.iter())):

@@ -44,11 +44,11 @@ sys.path.insert(0, sys.argv[1])
 from app import main
 from config.paths import RVDB_BUNDLE
 from services.rvdb import RVDBService
-from services.libretro_runtime.desktop_catalog import PLATFORMS, entry
+from services.libretro_runtime import desktop_catalog
 from services.emulators import trial_runtime, desktop_player
 RVDBService.from_bundle(RVDB_BUNDLE)
-for platform in PLATFORMS:
-    entry(platform)
+for route in getattr(desktop_catalog, 'ROUTES', desktop_catalog.PLATFORMS):
+    desktop_catalog.entry(route)
 inspect.signature(main).bind(desktop_trial=True)
 print(json.dumps([sys.version, PYQT_VERSION_STR, qVersion(), yaml.__version__]))
 """
@@ -162,12 +162,38 @@ def _files(repo):
         if (repo / name).is_file():
             names.add(name)
     if 'ui/pages/visuals_page.py' in names:
+        names.update(f'services/game_catalog/{module}.py' for module in (
+            '__init__', 'pins', 'thumbnail_pins', 'platforms', 'readers', 'media', 'build',
+            'supplement', 'store', 'sync', 'library', 'browse'))
+        names.update({'ui/pages/game_catalog.py', 'services/game_catalog/platform_names.json',
+                      'services/game_catalog/fronts.json.gz'})
         names.update({'services/media_paks.py', 'ui/pages/media_paks.py', 'ui/widgets/media_preview.py',
+                      'services/emulators/core_manager.py', 'ui/pages/core_manager.py',
+                      'services/emulators/on_demand.py', 'services/retroarch/core_download.py',
+                      'services/emulators/core_source.py',
+                      'ui/widgets/core_download.py',
                       'ui/widgets/browser_filter.py', 'ui/widgets/frame_download.py', 'ui/themes/chevron.svg',
                       'services/emulators/play_setup.py', 'ui/widgets/play_setup.py', 'ui/library/quick_find.py',
+                      'services/library/rom_tags.py', 'services/library/import_review.py',
+                      'services/library/import_files.py', 'services/library/system_files.py',
+                      'services/library/media_formats.py', 'services/library/media_sets.py',
+                      'services/emulators/disk_player.py', 'services/library/disk_archives.py',
+                      'services/library/arcade_files.json.gz',
+                      'ui/library/widgets/import_versions.py',
+                      'ui/library/widgets/disk_setup.py',
                       'services/artwork/catalog.py', 'services/artwork/collection.py',
                       'services/artwork/download.py', 'services/artwork/shelf.py',
                       'services/media_catalog.py', 'ui/library/artwork_jobs.py',
+                      'services/artwork/provider_index.py', 'services/artwork/provider_types.py',
+                      'services/artwork/source_pass.py', 'services/media_sources.py',
+                      'services/media_borders.py', 'services/member_packs.py', 'ui/pages/media_sources.py',
+                      'services/presentation/system_bezels.py',
+                      'retrovault/shaders/retrovault/system-bezels/Classic.slang',
+                      'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.png',
+                      'retrovault/neo-geo/classic/RetroVault_Neo_Geo_Classic.slangp',
+                      'retrovault/arcade/classic/RetroVault_Arcade_Classic.png',
+                      'retrovault/arcade/classic/RetroVault_Arcade_Classic.slangp',
+                      'ui/widgets/member_session.py',
                       'ui/library/widgets/artwork_viewer.py', 'ui/library/widgets/box_art.py',
                       'ui/pages/artwork.py', 'ui/pages/media_downloads.py',
                       'ui/widgets/media_download.py',

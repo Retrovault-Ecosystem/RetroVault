@@ -9,14 +9,13 @@ from config.paths import data_home
 from services import file_guard
 from services.artwork.catalog import API, RAW, Index, Target, find_png, png_index, tree, Stopped
 from services.artwork.download import free_space
+from services.emulators.models import GAME_GEAR, MASTER_SYSTEM, SG1000
 from services.media_paks import GENESIS, NES, SNES, MAX_FRAME_BYTES, frame_dimensions
 
 LICENSES = {
     'catppuccin': 'https://github.com/catppuccin/palette/blob/07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd/LICENSE',
     'virix': 'https://github.com/libretro/retroarch-assets/blob/dd61d066d981ee34a7dc9ca56d98b78dcaa30855/sounds/Licence.txt',
     'sounds': 'https://creativecommons.org/licenses/by-nc/3.0/us/',
-    NES: 'https://github.com/thebezelproject/bezelproject-NES',
-    SNES: 'https://github.com/thebezelproject/bezelproject-SNES',
 }
 # These collections stay with their publisher. A pack size is a guide, not
 # a pin. No site downloads, third-party unpackers or account credentials here.
@@ -120,14 +119,25 @@ FRAMES = {
           'c0811479d8d13d453a0a86741dd5a45b53382b7c36f06a5618f2d9993c73481c'),
     SNES: ('SNES', '2917569bdf23d1ed4b50267d783d6b71bf5f6eba', '3386a6794f28c6db6f9cde613f95d579c0c05122',
            'a3e4b705ee9f896db757e5692657751ebcaec219101f2dc0ee8c1e5c2cc4f26e'),
+    GENESIS: ('MegaDrive', '16aad58f1f11eaea76ea7c2aab6d697a12c0e4a1', 'c68c26a39b72cc764963de1d0f8071b3c0a189e8',
+              'f4b98917337dfe1145423de881ffb71dcebc42d9cc4a49ab44267d291232233b'),
+    MASTER_SYSTEM: ('MasterSystem', '743101db6cc4e4286a556776b48fde407e5f47b3', '81b87e588a4507eb97b543c27defe74badc12e21',
+                    '484bcb2665ef4bffe94fd125cab18d49d8603bee5c8c22e4f70fa9386dc381ae'),
+    GAME_GEAR: ('GameGear', 'b7474e1461cbd1dd4ac13a8d83681b9dd378ecbd', '0590b8cf43816f7b51be13460f5966c63f15d5aa',
+                'b9ee41e3dd8c34e2649c7f070e96d38465bfc7348526d8e93bba8a16f9693482'),
+    SG1000: ('SG-1000', '45ef59ff2af3484e1b19e6a48db33add8d3d7c0e', '23178ad338812e723e185fe1e6cacfe0bbddecbf',
+             '1d623d7bd93392a4d0fdb220d360feebe8242e976f213e1b3f15d3ad373441a8'),
 }
+LICENSES.update({platform: 'https://github.com/thebezelproject/bezelproject-' + pin[0]
+                 for platform, pin in FRAMES.items()})
 
 
-def game_frame(target: Target, fetch):
-    if target.platform not in FRAMES or not target.key:
-        raise ValueError('Select a local NES or SNES game.')
+def frame_index(platform, fetch):
+    """Validate one immutable provider inventory for all selected games on a system."""
+    if platform not in FRAMES:
+        raise ValueError('Choose a game from a supported bezel collection.')
     free_space(_directory())
-    system, commit, object_id, digest = FRAMES[target.platform]
+    system, commit, object_id, digest = FRAMES[platform]
     project = 'thebezelproject/bezelproject-' + system
     rows = tree(Index(fetch).get(API + project + '/git/trees/' + object_id, digest), object_id)
     names = [(i.get('path'), i.get('sha'), i.get('size')) for i in rows
@@ -137,11 +147,31 @@ def game_frame(target: Target, fetch):
     if sha256(encoded).hexdigest() != digest:
         raise ValueError('The Bezel Project list did not match the reviewed collection.')
     prefix = RAW + project + f'/{commit}/retroarch/overlay/GameBezels/{system}/'
-    candidates = find_png(png_index(rows, MAX_FRAME_BYTES), target, 'frame', 'The Bezel Project', prefix)
-    if not candidates:
+    return png_index(rows, MAX_FRAME_BYTES), prefix
+
+
+def game_border_asset(target, index, prefix):
+    from services.game_catalog.library import compatible_market
+    candidates = find_png(index, target, 'frame', 'The Bezel Project', prefix, exact=True)
+    if len(candidates) == 1 and compatible_market(target.region, candidates[0].region):
+        return candidates[0]
+    return None
+
+
+def game_frame(target: Target, fetch, *, local=None):
+    from services.game_catalog.platforms import cover_variant
+
+    if not target.key:
+        raise ValueError('Choose a game from a supported bezel collection.')
+    if not target.stem or cover_variant(target.stem) or cover_variant(target.title):
+        raise ValueError('Choose an original game for this collection, or use a local picture.')
+    index, prefix = frame_index(target.platform, fetch)
+    asset = game_border_asset(target, index, prefix)
+    if not asset:
         raise ValueError('No exact game frame found. Try a console frame or your own picture in Bezels.')
-    asset = candidates[0]
-    data, _ = fetch(asset.url, asset.size, '')
+    data = local.matching(asset) if local else None
+    if data is None:
+        data, _ = fetch(asset.url, asset.size, '')
     asset.verify(data)
     frame_dimensions(data)
     return data, asset.region

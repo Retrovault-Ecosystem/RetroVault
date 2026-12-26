@@ -3,8 +3,9 @@ from PyQt6.QtCore import Qt, QObject, QSignalBlocker
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
                              QPushButton, QSizePolicy, QVBoxLayout)
 
-from services.emulators.models import DIRECT, RETROARCH, selected_backend
-from services.media_paks import CLASSIC, MOVIE_SYSTEMS, media_config
+from services.emulators.models import DIRECT, RETROARCH, SNES9X, selected_backend
+from services.media_paks import BEZEL_SYSTEMS, DISPLAY_SYSTEMS, MOVIE_SYSTEMS, media_config
+from services.presentation.system_bezels import SYSTEM_BEZELS
 from ui.pages.artwork import _check
 from ui.pages.media_paks import _button, _label, _row
 from .artwork_viewer import StudioGallery
@@ -15,8 +16,8 @@ from .studio_targets import TargetPicker, current_card
 SECTIONS = {
     'art': ('Pictures', 'Choose covers, box views, labels, logos and screenshots.', 'Artwork'),
     'movie': ('Videos', 'Choose a gameplay preview or a folder of clips.', 'Videos'),
-    'frame': ('Bezels', 'Choose a bezel and full screen for Managed Libretro.', 'Bezels'),
-    'overlay': ('Overlays', 'Browse installed RetroArch overlays and preview pictures.', 'Overlays'),
+    'frame': ('Bezels', 'Preview a system bezel or choose a border for a game.', 'Bezels'),
+    'overlay': ('Overlays', 'Choose a RetroArch overlay for a game or a whole system.', 'Overlays'),
     'shader': ('Filters', 'Choose a RetroArch screen effect, also called a shader.', 'Filters'),
     'theme': ('Themes', 'Try different colors for the app.', 'Themes'),
     'sound': ('Sounds', 'Choose a sound for switching pages.', 'Sounds'),
@@ -34,6 +35,8 @@ class MediaStudioHub(QObject):
     @property
     def galleries(self):
         pages = self.owner.pages.pages
+        if 'Overlays' not in pages:
+            return {}
         return {'overlay': pages['Overlays'].overlay_service, 'shader': pages['Shaders'].shader_service}
 
     def refresh_effects(self):
@@ -104,7 +107,10 @@ class MediaStudio(QDialog):
         self.before.clicked.connect(self._preference)
         self.title = _label('Media Studio', 'PakTitle')
         self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        _row(layout, self.title, self.before)
+        self.sources = _button('Download media…', 'Choose a source, systems and media types. '
+                               'Download only your selection.', self.open_sources, True)
+        self.sources.setVisible(playing is None)
+        _row(layout, self.title, self.sources, self.before)
         self.message = _label('', 'PakNotice')
         self.message.hide()
         layout.addWidget(self.message)
@@ -122,7 +128,9 @@ class MediaStudio(QDialog):
         self.nav.setFixedWidth(max(134, max(self.nav.fontMetrics().horizontalAdvance(t[0])
                                             for t in SECTIONS.values()) + 53))
         self.nav.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
-        for key, (label, tip, _) in SECTIONS.items():
+        self.sections = [key for key in SECTIONS if hub.media.has_retroarch or key not in ('overlay', 'shader')]
+        for key in self.sections:
+            label, tip, _ = SECTIONS[key]
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setToolTip(tip)
@@ -150,7 +158,7 @@ class MediaStudio(QDialog):
             if self.picker.platform:
                 key = self.picker.platform
                 direct = selected_backend(hub.preferences.config(), key) == DIRECT
-                if key in CLASSIC and direct:
+                if key in SYSTEM_BEZELS or (key in DISPLAY_SYSTEMS and direct):
                     section = 'frame'
                 elif playing is not None:
                     section = 'overlay'
@@ -162,7 +170,7 @@ class MediaStudio(QDialog):
         return self.nav.currentItem().data(Qt.ItemDataRole.UserRole)
 
     def select(self, section):
-        self.nav.setCurrentRow(list(SECTIONS).index(section))
+        self.nav.setCurrentRow(self.sections.index(section) if section in self.sections else 0)
 
     def _preference(self, enabled):
         try:
@@ -239,6 +247,9 @@ class MediaStudio(QDialog):
         except (OSError, ValueError, RuntimeError) as exc:
             self.panel = Hint('Check this selection', str(exc))
         self.body.addWidget(self.panel, 1)
+        self.sources.setToolTip('Choose a game or system border. Reuse local files and download only missing pictures.'
+                                if key in ('frame', 'overlay') else
+                                'Choose a source, systems and media types. Download only your selection.')
         self.more.setVisible(self.playing is None and key != 'art')
         self.emumovies.setVisible(self.playing is None and key not in ('shader', 'sound'))
         self.more.setText('Included filters…' if key == 'shader' else 'Get media…')
@@ -256,13 +267,17 @@ class MediaStudio(QDialog):
             text = 'All systems  ·  A game or system choice takes priority.'
         else:
             self.backend = selected_backend(self.hub.preferences.config(), target.platform)
-            player = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch'}.get(self.backend, 'Snes9x standalone')
+            player = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch',
+                      SNES9X: 'Snes9x standalone'}.get(self.backend, 'No compatible player')
             if target.key == 'game':
                 scope = ('One Library card  ·  All editions' if key in ('art', 'movie') else 'Only this game file')
             else:
                 scope = MOVIE_SYSTEMS[target.platform] + '  ·  System setting'
             text = scope if key in ('art', 'movie') else scope + '    /    Player  ·  ' + player
-            if key == 'frame' and self.backend != DIRECT:
+            if key == 'frame' and target.platform in SYSTEM_BEZELS:
+                name = BEZEL_SYSTEMS[target.platform]
+                text = f'{name}  ·  System bezel' + (' preview' if target.key == 'game' else '')
+            elif key == 'frame' and self.backend != DIRECT:
                 text += '    /    Frames apply to Managed Libretro only.'
         if (target.game and key in ('frame', 'overlay', 'shader') and len(target.variants) == 1):
             self.context.setToolTip(target.files.currentText())
@@ -282,12 +297,10 @@ class MediaStudio(QDialog):
                             'Edit system instead', self.to_system)
             return Hint('Which game?', 'Choose a title in the game list. Search by title or filename to narrow it down.')
         if key == 'frame':
-            if target.platform not in CLASSIC:
-                note = Hint('Frames for NES and SNES', 'These bezels surround games played with Managed Libretro. '
-                            'For RetroArch, choose Overlays.')
+            if target.platform not in BEZEL_SYSTEMS:
+                note = Hint('Choose a system', 'Try a built-in system bezel or a Managed Libretro frame.')
                 if self.playing is None:
-                    for name in CLASSIC:
-                        label = MOVIE_SYSTEMS[name]
+                    for name, label in tuple(DISPLAY_SYSTEMS.items())[:4]:
                         note.body.insertWidget(note.body.count()-1, _button('Choose ' + label,
                                                'Show the ' + label + ' frame choices.',
                                                lambda _, value=name: self.to_system(value)))
@@ -314,6 +327,42 @@ class MediaStudio(QDialog):
         self.select('frame')
         if isinstance(self.panel, Frames):
             self.panel.preview_file(path)
+
+    def open_sources(self):
+        if self.playing is None and not self.stale:
+            focus = None
+            if self.picker.game is not None and self.picker.platform in DISPLAY_SYSTEMS:
+                try:
+                    self.check_active(self.panel)
+                    focus = self.picker.game, self.picker.target()
+                except (OSError, ValueError):
+                    if self.section in ('frame', 'overlay'):
+                        self.message.setText('Choose the game file again before downloading a border.')
+                        self.message.show()
+                        return
+            dialog = self.hub.downloads.open_sources(self.picker.platform, self.section, focus=focus)
+            if dialog is not None:
+                dialog.finished.connect(self._sources_closed)
+
+    def _sources_closed(self):
+        if self.stale or self.finished_studio:
+            return
+        dialog = self.sender()
+        available = {k for system, k in dialog.ready if system == self.picker.platform}
+        if {'overlay', 'game_overlay'} & dialog.added:
+            self.assets.pop('overlay', None)
+        relevant = {'theme': {'palettes'}, 'sound': {'effects'}, 'frame': {'console', 'game'},
+                    'overlay': {'overlay', 'game_overlay'},
+                    'movie': {'video'}}.get(self.section, set())
+        if relevant.intersection(dialog.added | available):
+            self._render()
+            if isinstance(self.panel, Frames):
+                mode = ('game' if 'game' in available and self.panel.installed else
+                        'day' if 'console' in available else '')
+                if mode and (index := self.panel.mode.findData(mode)) >= 0:
+                    self.panel.mode.setCurrentIndex(index)
+            elif self.section == 'overlay' and isinstance(self.panel, Effects):
+                self.panel.preview_download(available)
 
     def open_emumovies(self):
         if self.playing is not None:

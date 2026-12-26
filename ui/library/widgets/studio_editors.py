@@ -6,8 +6,9 @@ from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QSlider, QVBoxLayo
 
 from services.artwork.collection import CARDS, card_styles, paint_choice
 from services.media_catalog import CUES, SOUNDS, installed
-from services.media_paks import (CLASSIC, MOVIE_SYSTEMS, clip_names, find_movie, movie_folder,
+from services.media_paks import (BEZEL_SYSTEMS, MOVIE_SYSTEMS, clip_names, find_movie, movie_folder,
                                  movie_override, theme_id)
+from services.presentation.system_bezels import SYSTEM_BEZELS
 from ui.pages.artwork import ArtworkDialog, _combo
 from ui.pages.media_paks import Bezels, Themes, _Tab, _button, _label, _panel, _row
 from ui.widgets.media_preview import MoviePreview
@@ -33,13 +34,21 @@ class Frames(Bezels):
         self.set_frame, self.set_fullscreen = home.set_frame, home.set_fullscreen
         picker = studio.picker
         key = picker.platform
-        if key not in CLASSIC:
-            raise ValueError('Select NES or SNES for a Managed Libretro frame.')
+        if key not in BEZEL_SYSTEMS:
+            raise ValueError('Select a system that supports bezels.')
         self.console.setCurrentIndex(self.console.findData(key))
         self.console.hide()
         self.editions.hide()
         self.back.hide()
-        if picker.key == 'game':
+        if picker.key == 'game' and key in SYSTEM_BEZELS:
+            # A game selection can preview a system default, never edit it silently.
+            self.mode.setEnabled(False)
+            self.apply.hide()
+            if studio.playing is None:
+                self.edit_system = _button('Edit system bezel', 'Change the default for this whole system.',
+                                           lambda: studio.to_system(key), True)
+                self.heading.addWidget(self.edit_system)
+        elif picker.key == 'game':
             target = picker.target()
             if not self.show_game(target) or self.edition != target.local_file_id:
                 raise ValueError('This file needs a Library ID. Scan the game folder before choosing a frame.')
@@ -66,6 +75,11 @@ class Frames(Bezels):
     def save(self):
         if self._current():
             super().save()
+            home = self.studio.hub.media.bezels
+            key = self.console.currentData()
+            if (key in SYSTEM_BEZELS and self.saved == self.mode.currentData()
+                    and home.console.currentData() == key):
+                home.load()
 
     def save_fullscreen(self, enabled):
         if self._current():

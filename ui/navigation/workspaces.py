@@ -154,6 +154,8 @@ class Workspaces(QWidget):
         library.add(LIBRARY, 'Games', 'Browse, search and play your games.')
         library.add('Systems', 'Systems', 'Find a system, see its games or set its media.')
         library.add('Playlists', 'Playlists', 'Make collections and play games from your lists.')
+        if 'Catalog' in self.pages.pages:
+            library.add('Catalog', 'Catalog', 'Explore games on every system, including games you don’t own.')
 
         # The original media widget still owns its previews and download jobs.
         # Surface each live panel once, alongside the installed assets.
@@ -174,8 +176,9 @@ class Workspaces(QWidget):
         panel('Artwork')
         panel('Themes')
         panel('Bezels')
-        media.add('Overlays', 'Overlays', 'Preview and organize installed borders for RetroArch.')
-        media.add('Shaders', 'Filters', 'Choose a RetroArch screen effect.')
+        if 'Overlays' in self.pages.pages:
+            media.add('Overlays', 'Overlays', 'Preview and organize installed borders for RetroArch.')
+            media.add('Shaders', 'Filters', 'Choose a RetroArch screen effect.')
         panel('Movies')
         panel('Sounds')
         panel('Creators')
@@ -187,7 +190,10 @@ class Workspaces(QWidget):
 
         config = self.tabs[SETTINGS]
         config.add(SETTINGS, 'Settings', 'Manage game folders, players and controllers.')
-        config.add('RetroArch', 'RetroArch Cores', 'Browse cores and see which systems they support.')
+        if 'Core Manager' in self.pages.pages:
+            config.add('Core Manager', 'Core Manager', 'Find a core and choose how to play each system.')
+        if 'RetroArch' in self.pages.pages:
+            config.add('RetroArch', 'RetroArch Cores', 'Browse cores and see which systems they support.')
         self.owners = {}
         for primary, bar in self.tabs.items():
             self.owners.update(dict.fromkeys(bar.entries, primary))
@@ -200,7 +206,7 @@ class Workspaces(QWidget):
     def _integrate_pages(self):
         pages = self.pages.pages
         library, media, settings = self.library, self.media, self.settings
-        playlists, systems, cores = pages['Playlists'], pages['Systems'], pages['RetroArch']
+        playlists, systems, cores = pages['Playlists'], pages['Systems'], pages.get('RetroArch')
 
         library.heading.hide()
         library.caption.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
@@ -212,6 +218,8 @@ class Workspaces(QWidget):
         self.tools.add('Systems', systems.count_label)
         self.tools.add('Playlists', playlists.create_button, playlists.rename_button, playlists.delete_button)
         for key in ('Systems', 'Playlists', 'Overlays', 'Shaders', 'RetroArch'):
+            if key not in pages:
+                continue
             page = pages[key]
             page.title_label.hide()
             if key in ('Overlays', 'Shaders'):
@@ -224,16 +232,17 @@ class Workspaces(QWidget):
         media.layout().setContentsMargins(20, 6, 18, 12)
         # One Studio action at a time. The installed-file views already know
         # how to pass their selected overlay or shader into the editor.
-        self.studio = {key: pages[key].studio_button for key in (MEDIA, 'Overlays', 'Shaders')}
+        self.studio = {key: pages[key].studio_button for key in (MEDIA, 'Overlays', 'Shaders') if key in pages}
         self.tools.add(MEDIA, *self.studio.values(), media.artwork_button, media.downloads_button)
         self.tools.add(SETTINGS, settings.appearance_button)
         self.context.add(SETTINGS, settings.section_picker)
         settings.settings_header.hide()
-        self.tools.add('RetroArch', cores.all_systems, cores.core_settings)
+        if cores is not None:
+            self.tools.add('RetroArch', cores.all_systems, cores.core_settings)
 
     def _bind_shortcuts(self):
         for key, shortcut in SHORTCUTS.items():
-            if key not in WORKSPACES:
+            if key not in WORKSPACES and key in self.owners:
                 action = QShortcut(QKeySequence(shortcut), self)
                 action.setAutoRepeat(False)
                 action.activated.connect(lambda k=key: self.pages.show_page(k))
@@ -292,11 +301,13 @@ class Workspaces(QWidget):
         compact = space < 820
         if getattr(self, '_compact_preview', None) != compact:
             self.media.adapt(compact)
-            self.pages.pages['Overlays'].overlay_list.setMinimumWidth(254 if compact else 300)
-            self.pages.pages['Shaders'].shader_list.setMinimumWidth(254 if compact else 300)
+            if 'Overlays' in self.pages.pages:
+                self.pages.pages['Overlays'].overlay_list.setMinimumWidth(254 if compact else 300)
+                self.pages.pages['Shaders'].shader_list.setMinimumWidth(254 if compact else 300)
             self._compact_preview = compact
         self.tabs[MEDIA].show_icons(space >= 985)
         self.tabs[LIBRARY].show_icons(space >= 790)
+        self.tabs[SETTINGS].show_icons(space >= 790)
         small = width < 966
         if getattr(self, '_compact_tools', None) == small:
             return

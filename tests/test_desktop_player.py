@@ -6,7 +6,7 @@ import pytest
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QFocusEvent, QKeyEvent
 from PyQt6.QtMultimedia import QAudio
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication
 
 from services.emulators import desktop_player as view
@@ -131,9 +131,13 @@ def test_state_notice_visible_and_expires_even_on_static_frame(session, fullscre
     QTest.keyClick(player, Qt.Key.Key_F5)
     assert player._notice_timer.isActive() and player._notice_timer.isSingleShot()
     assert player.grab().toImage() != before
+    # Wait for the actual single-shot signal. A fixed sleep can finish
+    # before the offscreen Qt event loop gets its next dispatch.
+    expired = QSignalSpy(player._notice_timer.timeout)
     player._notice_timer.start(1)
-    QTest.qWait(35)
-    assert player.grab().toImage() == before and not player.state_notice
+    assert expired.wait(1000) and len(expired) == 1
+    assert not player.state_notice and not player._notice_timer.isActive()
+    assert player.grab().toImage() == before
 
 
 def test_frames_keep_aspect_across_resize_duplicate_and_audio_only(session):
@@ -158,6 +162,117 @@ def test_frames_keep_aspect_across_resize_duplicate_and_audio_only(session):
     assert player.grab().toImage().pixelColor(25, 100).name() == '#ff0000'
     assert session.audio == bytes(range(1, 9)) and player.audio_bytes == 8
     assert not player.audio_dropped
+
+
+@pytest.mark.parametrize(('platform', 'core'), [
+    (view.VB, 'mednafen_vb'), (view.GBA, 'vba_next'), (view.LYNX, 'mednafen_lynx'),
+    (view.GENESIS, 'genesis_plus_gx'), (view.MASTER_SYSTEM, 'gearsystem'),
+])
+def test_bursty_audio_primes_once_without_holding_video_or_losing_pcm(session, monkeypatch, platform, core):
+    now = [1.0]
+    monkeypatch.setattr(view, 'monotonic', lambda: now[0])
+    player = session.player
+    player.platform_id = platform
+    player.core_id = core
+    player.open()
+    session.sink.bytesFree.return_value = 19200
+    block = b'0123' * 950
+    player.present((1, 1, b'rgb'), 1.0, block)
+    assert player.frames_presented == 1 and not session.audio
+    now[0] += .020
+    player.present(None, 1.0, block)
+    assert not session.audio
+    now[0] += .020
+    player.present(None, 1.0, block)
+    assert session.audio == block * 3
+    player.present(None, 1.0, b'next')
+    assert session.audio == block * 3 + b'next' and not player.audio_dropped
+    player._release_output()
+    player._check_output()
+    player.present(None, 1.0, b'lone')
+    assert not session.audio.endswith(b'lone')
+    now[0] += .061
+    player._pump()
+    assert session.audio.endswith(b'nextlone')
+
+
+@pytest.mark.parametrize('platform', (view.GENESIS, view.MASTER_SYSTEM))
+def test_sega_starts_with_headroom_for_the_two_initial_mixer_pulls(session, platform):
+    player = session.player
+    player.platform_id = platform
+    player.open()
+    session.sink.bytesFree.return_value = 19200
+    prefill = b'NTSC' * 2402
+    next_frame = b'game' * 801
+    player.present((1, 1, b'rgb'), 1.0, prefill)
+    assert player.frames_presented == 1 and not session.audio
+    player.present(None, 1.0, next_frame)
+    assert session.audio == prefill + next_frame
+    assert len(session.audio) - 2 * 1024 * 4 > len(next_frame)
+    assert player.audio_dropped == 0
+
+
+def test_pet_stereo_waits_for_the_fourth_period_without_blocking_video(session, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(view, 'monotonic', lambda: now[0])
+    player = session.player
+    player.platform_id = view.PET
+    player.open()
+    session.sink.bytesFree.return_value = 19200
+    first = b'1234' * 2784
+    period = b'5678' * 960
+    player.present((1, 1, b'rgb'), 1.0, first)
+    assert player.frames_presented == 1 and not session.audio
+    now[0] += .020
+    player.present(None, 1.0, period)
+    assert session.audio == first + period
+    assert len(session.audio) - 2 * 1024 * 4 > len(period)
+    player._release_output()
+    player._check_output()
+    player.present(None, 1.0, first)
+    assert session.audio == first + period
+    now[0] += .061
+    player._pump()
+    assert session.audio == first + period + first
+    assert not player.audio_dropped
+
+
+def test_normal_gba_player_keeps_its_existing_latency(session):
+    player = session.player
+    player.platform_id = view.GBA
+    player.core_id = 'mgba'
+    player.open()
+    session.sink.bytesFree.return_value = 19200
+    player.present(None, 1.0, b'0123')
+    assert session.audio == b'0123'
+    assert not player.audio_dropped
+
+
+@pytest.mark.parametrize(('system', 'bits'), [(view.VB, (13, 15, 12, 14)),
+                                              (view.WS, (10, 11, 13, 12)),
+                                              (view.WSC, (10, 11, 13, 12))])
+def test_second_pad_maps_keyboard_and_controller_independently(session, system, bits):
+    player = session.player
+    player.platform_id = system
+    player.open()
+    session.app.processEvents()
+    pad = object.__new__(view._Gamepad)
+    pad.lib = Mock()
+    pad.handle = 42
+    pad.keypad = False
+    pad.nintendo64 = False
+    pad.secondary = view._RIGHT_STICK[system]
+    pad.lib.SDL_GameControllerGetButton.return_value = 0
+    for index, (name, bit) in enumerate(zip('JLIK', bits)):
+        key = getattr(Qt.Key, 'Key_' + name)
+        QTest.keyPress(player, key)
+        assert player.buttons() == 1 << bit
+        QTest.keyRelease(player, key)
+        assert player.buttons() == 0
+        values = [0] * 4
+        values[2 + index // 2] = 30000 if index % 2 else -30000
+        pad.lib.SDL_GameControllerGetAxis.side_effect = lambda _, axis: values[axis]
+        assert pad.buttons() == 1 << bit
 
 
 def test_keymap_focus_and_owned_shutdown(session):
@@ -338,6 +453,43 @@ def test_audio_never_active_mutes_only_sound(session, monkeypatch):
     player._pump()
     assert 'never became active' in player.audio_error and player.audio_muted
     session.stop.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', ['none', 'suspend', 'resume', 'unavailable', 'save'])
+def test_large_state_audio_hold_preserves_single_dispatch_and_save_result(session, failure):
+    player, sink = session.player, session.sink
+    player.open()
+    sink.state.return_value = QAudio.State.ActiveState
+    invoke = Mock(return_value=True)
+    if failure in ('suspend', 'resume'):
+        getattr(sink, failure).side_effect = RuntimeError('Device disconnected')
+    if failure == 'unavailable':
+        player._mute('Missing output')
+    if failure == 'save':
+        invoke.side_effect = TimeoutError('Ambiguous save')
+        with pytest.raises(TimeoutError, match='Ambiguous save'):
+            player.during_state_transfer('SAVE_STATE', 3, invoke)
+    else:
+        assert player.during_state_transfer('SAVE_STATE', 3, invoke) is True
+    invoke.assert_called_once_with('SAVE_STATE', 3)
+    assert sink.suspend.call_count == (failure != 'unavailable')
+    assert sink.resume.call_count == (failure not in ('unavailable', 'suspend'))
+    assert player.audio_muted == (failure in ('unavailable', 'suspend', 'resume'))
+    session.stop.assert_not_called()
+
+
+def test_state_transfer_never_resumes_a_detached_sink(session):
+    player = session.player
+    player.open()
+    session.sink.state.return_value = QAudio.State.ActiveState
+
+    def load(operation, slot):
+        player._mute('Output removed')
+        return False
+
+    assert player.during_state_transfer('LOAD_STATE', 1, load) is False
+    session.sink.resume.assert_not_called()
+    assert player.audio_muted
 
 
 def test_three_distinct_audio_underruns_retire_only_the_sink(session):
@@ -580,7 +732,8 @@ def test_frame_choice_is_bound_to_the_profiled_console_and_only_applies_on_next_
     windows = []
 
     def create(platform):
-        runtime._run = SimpleNamespace(plan=SimpleNamespace(request=SimpleNamespace(platform_id=platform)))
+        request = SimpleNamespace(platform_id=platform, profile=SimpleNamespace(core_id='fceumm'))
+        runtime._run = SimpleNamespace(plan=SimpleNamespace(request=request))
         window = runtime._create_player(title='Mock', on_stop=session.stop)
         windows.append(window)
         return window
@@ -620,7 +773,8 @@ def test_display_prepared_before_start_bound_to_edition_and_discarded_on_failure
         provider.assert_called_once_with(NES, 'one', default, False)
         for console, edition, frame, full in (
                 (NES, 'one', special, True), (SNES, 'one', None, False), (NES, 'two', default, False)):
-            self._run = SimpleNamespace(plan=SimpleNamespace(request=SimpleNamespace(platform_id=console)))
+            request = SimpleNamespace(platform_id=console, profile=SimpleNamespace(core_id='fceumm'))
+            self._run = SimpleNamespace(plan=SimpleNamespace(request=request))
             player = self._create_player(title='Test', on_stop=session.stop, edition=edition)
             try:
                 assert player._decoration is frame and player.start_fullscreen is full
@@ -635,3 +789,169 @@ def test_display_prepared_before_start_bound_to_edition_and_discarded_on_failure
         runtime.launch(test_candidate)
     assert runtime._prepared_display is None
     session.state.assert_not_called()
+
+def test_ds_uses_lower_screen_only_and_keeps_a_fast_tap(session):
+    from PyQt6.QtCore import QPointF, QRect
+
+    p = session.player
+    p.platform_id = view.NDS
+    p.open()
+    session.app.processEvents()
+    p._drawn_area = QRect(73, 19, 512, 768)
+    for x, y in [(73, 402), (72.9, 403), (585, 403), (73, 787), (0, 0)]:
+        assert p._touch_at(QPointF(x, y)) is None
+    assert p._touch_at(QPointF(73, 403)) == (0, 0)
+    assert p._touch_at(QPointF(584.9, 786.7)) == (255, 191)
+    event = Mock()
+    event.position.return_value = QPointF(329, 595)
+    event.buttons.return_value = event.button.return_value = Qt.MouseButton.LeftButton
+    p.mousePressEvent(event)
+    p.mouseReleaseEvent(event)
+    assert p.stylus() == (128, 96) and p.stylus() is None
+    p.mousePressEvent(event)
+    p.stylus()
+    event.position.return_value = QPointF(75, 411)
+    p.mouseMoveEvent(event)
+    assert p.stylus() == (1, 4)
+    p.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+    assert p.stylus() is None
+    p._help = True
+    p.mousePressEvent(event)
+    assert p.stylus() is None
+    p._help = False
+    assert p.stylus() is None
+
+
+def test_ds_clock_polls_latest_drag_without_losing_release_or_leaking_to_other_cores():
+    from services.libretro_runtime.input import Joypad
+    from services.libretro_runtime.worker_clock import CoreClock
+
+    make = Mock()
+    clock = CoreClock(make, SimpleNamespace(platform_id=view.NDS), Mock())
+    other = CoreClock(make, SimpleNamespace(platform_id=view.NES), Mock())
+    for bad in ([0, 192], [256, 0], [-1, 0], [True, 1], [1.0, 0], [1], (1, 2)):
+        with pytest.raises(ValueError, match='stylus'):
+            clock.queue_touch(bad)
+    with pytest.raises(ValueError, match='stylus'):
+        other.queue_touch(None)
+    pad = Joypad()
+    core = Mock()
+    core.input = pad
+    core.run_frame.side_effect = pad.poll
+    move = [3, 4]
+    for point in ([1, 2], move, None, [255, 191]):
+        clock.queue_touch(point)
+    move[0] = 400
+    for expected in [(3, 4), None, (255, 191)]:
+        assert clock._produce(core)
+        assert pad.touch == expected
+        assert pad.state(0, 6, 0, 2) == int(expected is not None)
+        assert pad.state(1, 6, 0, 2) == pad.state(0, 6, 1, 2) == 0
+        if expected:
+            x = (pad.state(0, 6, 0, 0)+32768)*256//65536
+            y = pad.state(0, 6, 0, 1)*384//65536
+            assert (x, y) == expected
+    pad.clear()
+    assert pad.state(0, 6, 0, 2) == 0
+    for _ in range(4):
+        clock.queue_touch([0, 0])
+        clock.queue_touch(None)
+    with pytest.raises(ValueError, match='Too many'):
+        clock.queue_touch([1, 2])
+    make.assert_not_called()
+
+
+def test_n64_stick_and_dpad_are_independent_and_release_on_focus_loss(session, monkeypatch):
+    p = session.player
+    p.platform_id = view.N64
+    monkeypatch.setattr(p, 'hasFocus', lambda: True)
+    monkeypatch.setattr(p, 'isActiveWindow', lambda: True)
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_A, Qt.Key.Key_X, Qt.Key.Key_I):
+        QTest.keyPress(p, key)
+    assert p.stick() == (32767, -32767)
+    assert p.buttons() == (1 << 6) | 1 | (1 << 9)
+    QTest.keyPress(p, Qt.Key.Key_Left)
+    assert p.stick() == (0, -32767)
+    QTest.keyRelease(p, Qt.Key.Key_Left)
+    assert p.stick() == (32767, -32767)
+    p.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+    assert p.stick() == (0, 0) and p.buttons() == 0
+
+
+def test_n64_analog_snapshot_uses_one_poll_and_only_one_controller():
+    from services.libretro_runtime.input import Joypad
+    from services.libretro_runtime.worker_clock import CoreClock
+
+    clock = CoreClock(Mock(), SimpleNamespace(platform_id=view.N64), Mock())
+    other = CoreClock(Mock(), SimpleNamespace(platform_id=view.NES), Mock())
+    with pytest.raises(ValueError, match='analog'):
+        other.queue_stick(0, [0, 0])
+    for bad in ([0, 32768], [-32769, 0], [True, 1], [1.0, -1], [1], (1, 0), None):
+        with pytest.raises(ValueError, match='analog'):
+            clock.queue_stick(0, bad)
+    pad = Joypad()
+    core = Mock(input=pad)
+    core.run_frame.side_effect = pad.poll
+    axes = [-32768, 32767]
+    clock.queue_stick(65535, [0, 0])
+    clock.queue_stick(3, axes)
+    axes[0] = 0
+    assert clock._produce(core)
+    assert pad.polled_mask() == 3
+    assert (pad.state(0, 5, 0, 0), pad.state(0, 5, 0, 1)) == (-32768, 32767)
+    assert pad.state(1, 5, 0, 0) == pad.state(0, 5, 1, 0) == pad.state(0, 5, 0, 2) == 0
+    pad.clear()
+    assert not pad.polled_mask() and not pad.state(0, 5, 0, 0)
+
+
+@pytest.mark.parametrize('platform,core,labels,keys', [
+    (view.ATARI_5200, 'atari800', ('Fire 1', 'Keypad'), {'Z': 0, 'X': 8, '2': 12, '3': 13, '7': 14}),
+    (view.NDS, 'desmume', ('Blow', 'Close lid'), {'C': 12, 'M': 14}),
+    (view.NDS, 'melonds', ('Blow', 'Close lid'), {'C': 14, 'M': 12}),
+    (view.TVC, 'ep128emu_core', ('S   Fire', 'Show layout'), {'S': 9, '2': 12, '3': 13, 'L': 14}),
+    (view.JAGUAR, 'virtualjaguar', ('Option', 'Keypad'), {str(n): 9 + n for n in range(7)}),
+    (view.SG1000, 'bluemsx', ('X   Button 1',), {'Z': 0, 'X': 8}),
+    (view.SG1000, 'gearsystem', ('Z   Button 1',), {'Z': 0, 'X': 8}),
+    (view.MASTER_SYSTEM, 'genesis_plus_gx', ('Pause', 'Z   Button 1'), {'Z': 0, 'X': 8}),
+    (view.GENESIS, 'genesis_plus_gx', ('Button A', 'Button C'), {'A': 1, 'Z': 0, 'X': 8}),
+    (view.ZX_SPECTRUM, 'fuse', ('X   Fire', 'Keyboard'), {'X': 8, 'Q': 10}),
+    (view.ZX81, '81', ('Z   Key 0',), {'Z': 0}),
+    (view.VECTREX, 'vecx', ('X Z S A',), {'X': 8, 'Z': 0, 'S': 9, 'A': 1}),
+])
+def test_input_help_and_mapped_keys(session, monkeypatch, platform, core, labels, keys):
+    player = session.player
+    player.platform_id, player.core_id = platform, core
+    monkeypatch.setattr(player, 'hasFocus', lambda: True)
+    monkeypatch.setattr(player, 'isActiveWindow', lambda: True)
+    assert all(label in player._control_help() for label in labels)
+    for name, bit in keys.items():
+        key = getattr(Qt.Key, 'Key_' + name)
+        QTest.keyPress(player, key)
+        assert player.buttons() == 1 << bit
+        QTest.keyRelease(player, key)
+        assert player.buttons() == 0
+
+
+def test_ds_shortcuts_follow_selected_player(session):
+    player = session.player
+    player.platform_id = view.NDS
+    for core in ('noods', 'melonds'):
+        player.core_id = core
+        assert 'stylus' in player._control_help()
+        assert player._key_map()[Qt.Key.Key_X] == 8
+        assert ('Close lid' in player._control_help()) == (core == 'melonds')
+        for key in (Qt.Key.Key_C, Qt.Key.Key_M):
+            assert (key in player._key_map()) == (core == 'melonds')
+
+
+def test_n64_standard_pad_keeps_analog_values_and_maps_secondary_stick():
+    pad = object.__new__(view._Gamepad)
+    pad.lib, pad.handle, pad.nintendo64 = Mock(), object(), True
+    pad.lib.SDL_GameControllerGetAxis.side_effect = lambda _, k: (928, -392, -16385, 16384, 17199, 0)[k]
+    pad.lib.SDL_GameControllerGetButton.side_effect = lambda _, k: k in (0, 6, 9, 12)
+    assert pad.buttons() == 1 | (1 << 3) | (1 << 2) | (1 << 5) | (1 << 10) | (1 << 12)
+    assert pad.stick == (928, -392)
+    pad.lib.SDL_GameControllerGetAttached.return_value = False
+    with pytest.raises(OSError):
+        pad.buttons()
+

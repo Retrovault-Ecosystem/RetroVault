@@ -1,4 +1,5 @@
 from config.paths import runtime_directory
+from services.emulators.models import NEO_GEO
 import atexit
 import os
 import tempfile
@@ -93,6 +94,18 @@ class CoreOptionsRuntimeConfig:
         identity = cls._core_identity(
             core
         )
+
+        if platform_id == NEO_GEO:
+            if identity != 'fbneo':
+                raise ValueError('Choose FinalBurn Neo for this Neo Geo set.')
+            return {}
+        if isinstance(platform_id, str) and platform_id.startswith('media.'):
+            # A core can run entirely different hardware. In particular a
+            # Sega CD must not inherit Genesis/Master System cartridge options.
+            from services.library.media_formats import media_core
+            if media_core(platform_id) != identity:
+                raise ValueError('The disc player does not match the selected system.')
+            return {}
 
         policy = (
             PlatformPresentationPolicyRegistry.resolve(

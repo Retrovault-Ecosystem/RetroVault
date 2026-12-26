@@ -1,7 +1,12 @@
 from config.library_preferences import LibraryPreferences, CHOICES
 from services.settings.service import SettingsService
-from services.emulators.models import NES, SNES, STANDALONE_NOTICE
-from services.libretro_runtime.core_profiles import core_profile_for
+from services.emulators.models import DIRECT_PLATFORMS, TRIAL_PLATFORMS, SNES, STANDALONE_NOTICE
+from services.emulators.models import (
+    DIRECT, RETROARCH, SNES9X, UNAVAILABLE, alternate_backend, managed_platforms, preferred_player, selected_route,
+)
+from services.retroarch.discovery import retroarch_executable, retroarch_installed
+from services.emulators.core_manager import display_name, verified_for_direct_play
+from services.libretro_runtime.core_profiles import core_profile_for, profile_for_route
 from services.emulators.play_setup import availability_message
 
 from pathlib import Path
@@ -39,6 +44,22 @@ from config import (
     ConfigWriter,
 )
 
+
+
+class _CoreAvailability(QLabel):
+    """Keep longer readiness messages readable in a narrow settings panel."""
+
+    def _measure(self):
+        if self.width() > 0:
+            self.setMinimumHeight(max(self.fontMetrics().height(), self.heightForWidth(self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._measure()
+
+    def setText(self, text):
+        super().setText(text)
+        self._measure()
 
 
 class ReadyCheckButton(QPushButton):
@@ -262,6 +283,7 @@ class SettingsPage(QWidget):
         )
 
         self.settings_service = SettingsService(self.config_loader, self.config_writer)
+        self.has_retroarch = self.settings_service.has_retroarch
         self.library_source_store = self.settings_service.sources
 
         self.applied_library_preferences = LibraryPreferences.from_config(self.config)
@@ -564,9 +586,11 @@ class SettingsPage(QWidget):
             1
         )
 
-        runtime_layout.addLayout(
-            save_layout
-        )
+        if self.has_retroarch:
+            runtime_layout.addLayout(save_layout)
+        else:
+            runtime_group.hide()
+            self.save_button.setText('Save folders')
 
         layout.addWidget(
             runtime_group
@@ -833,9 +857,9 @@ class SettingsPage(QWidget):
         self.artwork_options_button.setToolTip('Choose card images, picture sources and optional automatic updates.')
         self.artwork_options_button.hide()
         library_layout.addWidget(self.artwork_options_button)
-        layout.addWidget(
-            library_group
-        )
+        if not self.has_retroarch:
+            library_group.layout().addLayout(save_layout)
+        layout.addWidget(library_group)
 
         assets_group = QGroupBox(
             "RetroArch Assets"
@@ -941,9 +965,10 @@ class SettingsPage(QWidget):
             )
         )
 
-        layout.addWidget(
-            assets_group
-        )
+        if not self.has_retroarch:
+            assets_group.hide()
+        self.assets_group = assets_group
+        layout.addWidget(assets_group)
 
         config_group = QGroupBox(
             "User Configuration"
@@ -977,10 +1002,8 @@ class SettingsPage(QWidget):
             )
         )
 
-        note = QLabel(
-            "Runtime overrides are written only when "
-            "Save Runtime Settings is selected."
-        )
+        note = QLabel('Runtime overrides are written only when Save Runtime Settings is selected.'
+                      if self.has_retroarch else 'To save changes to your folders, choose Save folders.')
 
         note.setWordWrap(
             True
@@ -998,12 +1021,14 @@ class SettingsPage(QWidget):
             config_group
         )
 
-        standalone_group = QGroupBox('SNES backend when Managed Libretro is off')
+        standalone_group = QGroupBox('SNES player when Managed Libretro is off' if self.has_retroarch
+                                     else 'Snes9x standalone (optional)')
         self.standalone_group = standalone_group
         standalone_group.setObjectName("SettingsRuntimeGroup")
         standalone_layout = QFormLayout(standalone_group)
         self.snes_backend = QComboBox()
-        self.snes_backend.addItem('RetroArch (default)', 'retroarch')
+        if self.has_retroarch:
+            self.snes_backend.addItem('RetroArch', RETROARCH)
         self.snes_backend.addItem('Snes9x GTK standalone — Linux', 'snes9x')
         self.snes9x_executable = QLineEdit()
         self.snes9x_executable.setPlaceholderText('Absolute path to snes9x-gtk, or command on PATH')
@@ -1012,13 +1037,16 @@ class SettingsPage(QWidget):
         native_path = QHBoxLayout()
         native_path.addWidget(self.snes9x_executable)
         native_path.addWidget(browse_snes9x)
-        standalone_layout.addRow('SNES backend', self.snes_backend)
+        if self.has_retroarch:
+            standalone_layout.addRow('SNES player', self.snes_backend)
+        else:
+            self.snes_backend.setParent(standalone_group)
+            self.snes_backend.hide()
         standalone_layout.addRow('Snes9x executable', native_path)
-        native_note = QLabel(STANDALONE_NOTICE + ' Loose .sfc/.smc files only. '
-                             'Each physical edition has separate native saves; RetroArch saves are not imported.')
+        native_note = QLabel(STANDALONE_NOTICE + ' Loose .sfc/.smc files only.')
         native_note.setWordWrap(True)
         standalone_layout.addRow(native_note)
-        save_native = QPushButton('Save SNES Backend')
+        save_native = QPushButton('Save SNES player' if self.has_retroarch else 'Set up Snes9x')
         save_native.clicked.connect(self.save_standalone_settings)
         standalone_layout.addRow(save_native)
         self.standalone_status = QLabel()
@@ -1058,12 +1086,12 @@ class SettingsPage(QWidget):
         # The controls keep their original groups, drafts and save boundaries.
         for index in range(layout.count()):
             group = layout.itemAt(index).widget()
-            if isinstance(group, QGroupBox):
+            if isinstance(group, QGroupBox) and (self.has_retroarch or group not in (runtime_group, assets_group)):
                 self._sections[self.section_picker.count()] = group
                 self.section_picker.addItem(group.title())
         self.section_picker.activated.connect(self.jump_to_section)
         self.appearance_button = QPushButton("Media")
-        self.appearance_button.setToolTip("Choose a theme, browse bezels and overlays, or link movie previews.")
+        self.appearance_button.setToolTip("Choose a theme, browse bezels or link movie previews.")
         self.appearance_button.hide()
         toolbar.addWidget(self.section_picker)
         toolbar.addWidget(self.appearance_button)
@@ -1106,9 +1134,9 @@ class SettingsPage(QWidget):
         """)
         layout = QVBoxLayout(group)
         note = QLabel(
-            'Want to play NES or SNES without RetroArch? Check a console below and save. '
-            'Use individual game files or 7z archives. Saves are shared with the Desktop Trial. '
-            'Your RetroArch saves stay separate. Uncheck a console and save to use your previous player.'
+            ('Checked systems use Managed Libretro. Uncheck a system to use RetroArch or your separate SNES player. '
+             if self.has_retroarch else 'Managed Libretro uses a small plug-in called a core to play each supported system. ')
+            + 'Play sets up a missing core automatically. Other players keep separate saves.'
         )
         note.setObjectName('SettingsNote')
         note.setWordWrap(True)
@@ -1119,18 +1147,31 @@ class SettingsPage(QWidget):
         self.direct_platforms = {}
         self.direct_availability = {}
         self.core_download_buttons = {}
-        consoles = QGridLayout()
+        choices = TRIAL_PLATFORMS if self.config_loader.direct_selection_file is not None else DIRECT_PLATFORMS
+        self.managed_filter = QLineEdit()
+        self.managed_filter.setPlaceholderText('Find a system or core…')
+        self.managed_filter.setAccessibleName('Filter Managed Libretro systems')
+        self.managed_filter.setClearButtonEnabled(True)
+        self.managed_filter.setVisible(len(choices) > 6)
+        self.managed_filter.textChanged.connect(self._filter_managed)
+        layout.addWidget(self.managed_filter)
+        self.managed_rows = QWidget()
+        consoles = QGridLayout(self.managed_rows)
+        consoles.setContentsMargins(0, 0, 8, 0)
+        consoles.setVerticalSpacing(4)
+        consoles.setAlignment(Qt.AlignmentFlag.AlignTop)
         consoles.setColumnStretch(1, 1)
-        for row, (platform, name) in enumerate(((NES, 'NES'), (SNES, 'SNES'))):
+        for row, (platform, name) in enumerate(choices):
             profile = core_profile_for(platform)
-            checkbox = QCheckBox(f'{name} · {profile.library_name}')
+            checkbox = QCheckBox(f'{name} · {display_name(profile)}')
             checkbox.setToolTip('Supported files: ' + ', '.join(sorted(profile.content_suffixes)))
-            availability = QLabel()
+            availability = _CoreAvailability()
             availability.setWordWrap(True)
+            availability.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
             availability.setTextFormat(Qt.TextFormat.PlainText)
-            download = QPushButton(f'Download {profile.library_name}')
+            download = QPushButton(f'Download {display_name(profile)}')
             download.setObjectName('SettingsSecondaryAction')
-            download.setToolTip(f'Download {profile.library_name}, the software that plays {name} games. '
+            download.setToolTip(f'Download {display_name(profile)}, the software that plays {name} games. '
                                 'Games and artwork are not included. The current player stays selected.')
             download.clicked.connect(lambda checked=False, key=platform: self._download_managed_core(key))
             self.direct_platforms[platform] = checkbox
@@ -1139,28 +1180,88 @@ class SettingsPage(QWidget):
             consoles.addWidget(checkbox, row, 0)
             consoles.addWidget(availability, row, 1)
             consoles.addWidget(download, row, 2)
-        layout.addLayout(consoles)
+        self.managed_empty = QLabel('No matching systems. Clear the search to see all choices.')
+        self.managed_empty.setWordWrap(True)
+        self.managed_empty.hide()
+        consoles.addWidget(self.managed_empty, len(choices), 0, 1, 3)
+        if len(choices) > 6:
+            scroll = QScrollArea()
+            scroll.setObjectName('ManagedSystems')
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setMinimumHeight(226)
+            scroll.setMaximumHeight(286)
+            scroll.setWidget(self.managed_rows)
+            layout.addWidget(scroll)
+            self.managed_scroll = scroll
+        else:
+            layout.addWidget(self.managed_rows)
 
         actions = QHBoxLayout()
-        self.save_direct_button = QPushButton('Save Managed Libretro Selection')
+        self.save_direct_button = QPushButton('Save choices')
         self.save_direct_button.setObjectName('SettingsPrimaryAction')
         self.save_direct_button.setToolTip(
             'Remember only the checked consoles for direct play. No games, cores or saves are downloaded.')
         self.save_direct_button.clicked.connect(self.save_direct_settings)
         actions.addWidget(self.save_direct_button)
-        self.check_direct_button = QPushButton('Check availability')
+        self.check_direct_button = QPushButton('Check again')
         self.check_direct_button.setObjectName('SettingsSecondaryAction')
         self.check_direct_button.clicked.connect(self.refresh_managed_libretro_status)
         actions.addWidget(self.check_direct_button)
+        self.core_manager_button = QPushButton('Core Manager')
+        self.core_manager_button.setObjectName('SettingsSecondaryAction')
+        self.core_manager_button.setToolTip('Find systems, import a verified build or choose a player.')
+        self.core_manager_button.hide()
+        actions.addWidget(self.core_manager_button)
         actions.addStretch()
-        layout.addLayout(actions)
+        self.preferred_player = None
+        if self.has_retroarch and self.config_loader.direct_selection_file is None:
+            self.preferred_player = QComboBox()
+            self.preferred_player.setAccessibleName('Default player')
+            self.preferred_player.addItem('Managed Libretro', DIRECT)
+            self.preferred_player.addItem('RetroArch', RETROARCH)
+            self.preferred_player.setToolTip('Choose a starting player for supported systems. '
+                                             'Adjust individual systems below, then save your choices.')
+            self.preferred_player.currentIndexChanged.connect(self._draft_preference)
+            preference = QHBoxLayout()
+            preference.addWidget(QLabel('Default player'))
+            preference.addWidget(self.preferred_player)
+            preference.addStretch()
+            layout.insertLayout(0, preference)
+        layout.insertLayout(2 if self.preferred_player else 1, actions)
         self.direct_status = QLabel()
         self.direct_status.setObjectName('SettingsSaveStatus')
         self.direct_status.setTextFormat(Qt.TextFormat.PlainText)
         self.direct_status.setWordWrap(True)
         self.direct_status.hide()
-        layout.addWidget(self.direct_status)
+        layout.insertWidget(3 if self.preferred_player else 2, self.direct_status)
         return group
+
+    def _draft_preference(self):
+        use_managed = self.preferred_player.currentData() == DIRECT
+        for key, box in self.direct_platforms.items():
+            if key == SNES and self.config.get('emulation', {}).get('snes_backend') == SNES9X:
+                continue
+            box.setChecked(use_managed)
+        self.direct_status.setText('Review the systems below and save your choices. No downloads will start.')
+        self.direct_status.show()
+        self.refresh_managed_libretro_status()
+
+    def _filter_managed(self):
+        terms = self.managed_filter.text().casefold().split()
+        shown = 0
+        for key, box in self.direct_platforms.items():
+            name = box.text().casefold()
+            visible = all(term in name for term in terms)
+            shown += int(visible)
+            box.setVisible(visible)
+            self.direct_availability[key].setVisible(visible)
+            button = self.core_download_buttons[key]
+            button.setVisible(visible and button.isEnabled())
+        self.managed_empty.setVisible(not shown)
+        if hasattr(self, 'managed_scroll'):
+            self.managed_scroll.verticalScrollBar().setValue(0)
 
     def set_managed_libretro_status_provider(self, provider):
         self._managed_status_provider = provider
@@ -1173,17 +1274,28 @@ class SettingsPage(QWidget):
 
     def refresh_managed_libretro_status(self):
         """Check availability only. Neither a refresh nor a selection requests a core."""
+        names = dict(DIRECT_PLATFORMS)
         available = set()
         for platform, checkbox in self.direct_platforms.items():
+            route = selected_route(self.config, platform)
+            profile = profile_for_route(route)
+            checkbox.setText(f'{names[platform]} · {display_name(profile)}')
+            checkbox.setToolTip('Supported files: ' + ', '.join(sorted(profile.content_suffixes)))
+            download = self.core_download_buttons[platform]
+            download.setText(f'Download {display_name(profile)}')
+            download.setToolTip(f'Download {display_name(profile)} for {names[platform]}. '
+                                'Games and artwork are not included. The current player stays selected.')
             ready, detail = False, 'Connect a managed runtime and check again.'
             offered = False
             try:
                 if self._managed_status_provider is not None:
-                    ready, detail = self._managed_status_provider(platform)
+                    ready, detail = self._managed_status_provider(route)
                     if type(ready) is not bool or not isinstance(detail, str):
                         raise ValueError('Invalid runtime status. Check again.')
-                    if not ready and self._request_core is not None:
-                        offered = self._can_request_core(platform) is True
+                    if not verified_for_direct_play(route):
+                        ready, detail = False, 'Awaiting gameplay verification.'
+                    elif not ready and self._request_core is not None:
+                        offered = self._can_request_core(route) is True
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
                 ready, detail = False, str(exc)
             self.managed_checks[platform] = ready, detail
@@ -1191,14 +1303,21 @@ class SettingsPage(QWidget):
                 available.add(platform)
             status = 'Available' if ready else 'Unavailable'
             message = availability_message(detail)
+            if detail == 'Import the verified local core for this console to enable direct play.':
+                message = ('Core needed' if self.config_loader.direct_selection_file is not None
+                           else 'See Core Manager')
+            elif ready and message == f'{profile.library_name} is ready.':
+                message = ''
             label = self.direct_availability[platform]
             label.setText(f'{status} · {message}' if message else status)
             label.setToolTip(detail if detail != message else '')
-            checkbox.setAccessibleDescription(message)
+            checkbox.setAccessibleDescription(detail)
             # A disconnected manager must never prevent the user from opting out.
-            checkbox.setEnabled(ready or checkbox.isChecked())
-            download = self.core_download_buttons[platform]
-            download.setVisible(offered)
+            alternate = alternate_backend(self.config, platform, installed=self.has_retroarch)
+            checkbox.setEnabled(alternate != UNAVAILABLE and (
+                ready or checkbox.isChecked() or (self.preferred_player is not None and
+                self.preferred_player.currentData() == DIRECT)))
+            download.setVisible(offered and not checkbox.isHidden())
             download.setEnabled(offered)
         self.play_setup_changed.emit()
         return available
@@ -1209,9 +1328,10 @@ class SettingsPage(QWidget):
             return
         button.setEnabled(False)
         try:
-            if self._can_request_core(platform) is not True:
+            route = selected_route(self.config, platform)
+            if self._can_request_core(route) is not True:
                 raise ValueError('This download is no longer offered. Check availability again.')
-            message = self._request_core(platform)
+            message = self._request_core(route)
         except (ValueError, OSError, RuntimeError) as exc:
             message = f'Unable to request the core. {exc}'
         self.direct_status.setText(message)
@@ -1226,7 +1346,10 @@ class SettingsPage(QWidget):
             self.standalone_status.setText(f'Unable to save: {exc}')
             return
         self.config = result.config
-        if SNES in self.config.get('emulation', {}).get('libretro_direct_platforms', ()):
+        if hasattr(self, 'managed_backend_changed'):
+            self.apply_player_selection(result.config, changed=SNES)
+            self.refresh_managed_libretro_status()
+        if SNES in managed_platforms(result.config):
             message = 'SNES backend saved. Turn off Managed Libretro for SNES to use this selection.'
         else:
             message = 'SNES backend saved. Applies on the next launch.'
@@ -1241,22 +1364,52 @@ class SettingsPage(QWidget):
         selected = [platform for platform, checkbox in self.direct_platforms.items() if checkbox.isChecked()]
         available = self.refresh_managed_libretro_status()
         try:
-            current = self.config_loader.load().get('emulation', {}).get('libretro_direct_platforms', ())
-            if any(p not in available and p not in current for p in selected):
+            latest = self.config_loader.load()
+            if self.has_retroarch != retroarch_installed(latest):
+                raise ValueError('The installed players changed. Reopen RetroVault before saving.')
+            current = managed_platforms(latest, installed=self.has_retroarch)
+            preferred = None
+            if self.preferred_player and self.preferred_player.currentData() != preferred_player(self.config):
+                preferred = self.preferred_player.currentData()
+                if preferred_player(latest) != preferred_player(self.config):
+                    raise ValueError('The default player changed. Check your choices again.')
+            # Only submit changes made on this page. Preserve other systems
+            # even when a second window changed the selection while open.
+            changed = self._managed_selection.symmetric_difference(selected)
+            if any(selected_route(latest, p) != selected_route(self.config, p) for p in changed):
+                raise ValueError('A core changed in another window. Reopen Settings and check the selected core.')
+            if (self.preferred_player is None or self.preferred_player.currentData() != DIRECT) and any(
+                    p in changed and p not in available and p not in current for p in selected):
                 self.direct_status.setText('Selection not saved. Check availability or uncheck unavailable consoles.')
                 return
-            # Preserve opt-ins outside the consoles managed by this page.
-            selected.extend(p for p in current if p not in self.direct_platforms)
-            result = self.settings_service.save_direct_libretro(selected)
+            merged = [p for p in current if p not in changed]
+            merged.extend(p for p in selected if p in changed)
+            result = self.settings_service.save_direct_libretro(merged, expected_config=latest, preferred=preferred)
         except (OSError, ValueError) as exc:
             self.direct_status.setText(f'Unable to save: {exc}')
             return
-        self.config = result.config
-        message = 'Backend selection saved. Applies on the next launch.'
+        self.apply_player_selection(result.config)
+        self.refresh_managed_libretro_status()
+        message = 'Player choices saved. They apply the next time you play.'
         if result.refresh_error:
             message += f' Unable to refresh saved settings: {result.refresh_error}'
         self.direct_status.setText(message)
         self.managed_backend_changed.emit()
+
+    def apply_player_selection(self, config, *, changed=None):
+        """Synchronize saved players without losing other pending checkbox edits."""
+        saved = managed_platforms(config, installed=self.has_retroarch)
+        if self.preferred_player and (changed is None or
+                                     self.preferred_player.currentData() == preferred_player(self.config)):
+            self.preferred_player.blockSignals(True)
+            self.preferred_player.setCurrentIndex(self.preferred_player.findData(preferred_player(config)))
+            self.preferred_player.blockSignals(False)
+        previous = getattr(self, '_managed_selection', set())
+        self._managed_selection = set(saved).intersection(self.direct_platforms)
+        self.config = config
+        for key, checkbox in self.direct_platforms.items():
+            if changed is None or key == changed or checkbox.isChecked() == (key in previous):
+                checkbox.setChecked(key in self._managed_selection)
 
     @staticmethod
     def _path_editor_row(
@@ -1955,8 +2108,7 @@ class SettingsPage(QWidget):
         native = self.config.get('emulation', {})
         self.snes_backend.setCurrentIndex(max(0, self.snes_backend.findData(native.get('snes_backend', 'retroarch'))))
         self.snes9x_executable.setText(native.get('snes9x_executable', ''))
-        for platform, checkbox in self.direct_platforms.items():
-            checkbox.setChecked(platform in native.get('libretro_direct_platforms', ()))
+        self.apply_player_selection(self.config)
         self.refresh_managed_libretro_status()
         retroarch = (
             self.config
@@ -1983,26 +2135,24 @@ class SettingsPage(QWidget):
             )
         )
 
-        primary = retroarch.get("primary_config", "")
-        self.primary_config_edit.setText(primary)
-        from services.retroarch.primary_config_runtime import PrimaryConfigRuntime
-        try:
-            selected = PrimaryConfigRuntime().discover_source(primary or None)
-            self.primary_config_status.setText("Selected: " + (str(selected) if selected else "No configuration found"))
-        except (OSError, ValueError) as exc:
-            self.primary_config_status.setText(str(exc))
-
-        self.retroarch_edit.setText(
-            executable
-        )
-
-        self._validate_retroarch_path()
-
-        self.core_directory_edit.setText(
-            core_directory
-        )
-
-        self._validate_core_directory()
+        if self.has_retroarch:
+            primary = retroarch.get("primary_config", "")
+            self.primary_config_edit.setText(primary)
+            from services.retroarch.primary_config_runtime import PrimaryConfigRuntime
+            try:
+                selected = PrimaryConfigRuntime().discover_source(primary or None)
+                self.primary_config_status.setText("Selected: " + (str(selected) if selected else "No configuration found"))
+            except (OSError, ValueError) as exc:
+                self.primary_config_status.setText(str(exc))
+            from services.retroarch.validator import executable_path
+            if executable in ('', RETROARCH) and not executable_path(executable):
+                executable = retroarch_executable(self.config) or ''
+            self.retroarch_edit.setText(executable)
+            self._set_path_validation_result(
+                self.retroarch_status, ready=bool(executable_path(executable)),
+                path_value=executable, description='RetroArch executable path')
+            self.core_directory_edit.setText(core_directory)
+            self._validate_core_directory()
 
         sources = (
             self.config
@@ -2154,7 +2304,8 @@ class SettingsPage(QWidget):
             )
         )
 
-        self._validate_overlay_directory()
+        if self.has_retroarch:
+            self._validate_overlay_directory()
 
         self.overlays_value.setText(
             overlays
@@ -2348,15 +2499,16 @@ class SettingsPage(QWidget):
             self.overlay_directory_edit
         )
 
-        self._validate_retroarch_path()
-
-        self._validate_core_directory()
+        if self.has_retroarch:
+            self._validate_retroarch_path()
+            self._validate_core_directory()
 
         self._validate_library_directory()
 
         self._validate_artwork_directory()
 
-        self._validate_overlay_directory()
+        if self.has_retroarch:
+            self._validate_overlay_directory()
 
         self.save_status.setText(
             "Default paths restored — save to apply"
@@ -2523,7 +2675,8 @@ class SettingsPage(QWidget):
         self.config = result.config
         self._populate()
         self.artwork_directory_saved.emit(str(self.config.get('paths', {}).get('artwork', {}).get('directory', '') or ''))
-        self.overlay_directory_saved.emit(str(self.config.get('paths', {}).get('overlays', {}).get('directory', '') or ''))
+        if self.has_retroarch:
+            self.overlay_directory_saved.emit(str(self.config.get('paths', {}).get('overlays', {}).get('directory', '') or ''))
         self.save_status.setText(result.message)
         self.play_setup_changed.emit()
         if result.sources_changed:

@@ -14,9 +14,10 @@ from threading import Event, Lock, Thread
 from time import monotonic_ns
 
 from config.paths import data_home
+from .models import GENESIS, MASTER_SYSTEM, N64, NDS
 from services.libretro_runtime.core_selection import DirectCoreCandidate
-from services.libretro_runtime.desktop_catalog import entry, template_for, verified_core
-from services.libretro_runtime.desktop_link import Cartridge, CoreStatus
+from services.libretro_runtime.desktop_catalog import entry, install_core, selected_template, verified_core
+from services.libretro_runtime.desktop_link import Cartridge
 from services.libretro_runtime.desktop_sandbox import Sandbox, environment
 from services.libretro_runtime.library_admission import canonical
 from services.libretro_runtime.library_runtime import (
@@ -129,6 +130,7 @@ class _Run:
         self.attempted = self.stopping = self.finalizing = False
         self.fault = self.closed = self.terminal_record = self.release = None
         self.sequence = self.mask = self.input_edges = 0
+        self._touch = self._stick = None
         self.stop_deadline = 0
         self.underruns_at_stop = None
         self.stop_source = None
@@ -163,8 +165,17 @@ class _Run:
                 self.on_stop()
                 return
             buttons = self.player.buttons()
-            if buttons != self.mask:
-                self.wire.send('INPUT', {'buttons': buttons}, monotonic_ns()+50_000_000)
+            dual = getattr(self.player, 'platform_id', None) == NDS
+            touch = self.player.stylus() if dual else None
+            stick = self.player.stick() if getattr(self.player, 'platform_id', None) == N64 else None
+            if buttons != self.mask or touch != self._touch or stick != self._stick:
+                fields = {'buttons': buttons}
+                if stick is not None:
+                    fields['stick'] = list(stick)
+                if dual:
+                    fields['touch'] = list(touch) if touch is not None else None
+                self.wire.send('INPUT', fields, monotonic_ns()+50_000_000)
+                self._touch, self._stick = touch, stick
                 self.mask = buttons
                 self.input_edges += 1
             picture, aspect, pcm = self.media.take()
@@ -366,17 +377,21 @@ class _Authority:
         return pin.artifact
 
     def reserve(self, candidate, deadline_ns):
+        from .core_manager import verified_for_direct_play
         from services.libretro_runtime.desktop_recovery import TrialLease
 
         platform = candidate.platform_id
-        core = verified_core(self.root/'cores', platform)
+        route = candidate.route
+        if not verified_for_direct_play(route):
+            raise ValueError('This desktop player has not passed gameplay verification.')
+        core = verified_core(self.root/'cores', route)
         if candidate.content.archive_member:
             from .managed_archive import verified_member
             data = verified_member(candidate, deadline_ns)
             cart = Cartridge(candidate.sha256, os.path.splitext(candidate.content.path)[1].lower(), data)
         else:
             cart = _cartridge(candidate)
-        template = template_for(CoreStatus(platform, 'ready', entry(platform)), cart)
+        template = selected_template(route, entry(route), cart)
         candidate.verify_profiled_request(template.request)
         for folder in ('', 'sessions', 'saves', 'leases'):
             _private_tree(self.root/folder)
@@ -418,6 +433,25 @@ class TrialRuntime(ManagedLibraryRuntime):
         super().__init__(_Authority(self.root, self._request_end, self._create_player),
                          save_store=DirectSaveStore(self.root/'saves'))
 
+    def core_installed(self, platform):
+        """Inspect only our own pinned bytes, independently of service readiness."""
+        try:
+            verified_core(self.root/'cores', platform)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def import_core(self, platform, path):
+        """An explicit choice in Core Manager. No automatic search or overwrite."""
+        with self._lock:
+            if self.process_running():
+                raise ValueError('Close the running game before importing a core.')
+            root = self.root/'cores'
+            _private_tree(root)
+            installed = install_core(root, platform, path)
+            verified_core(root, platform)
+            return installed
+
     def set_desktop_frame(self, platform, frame):
         """Use only an already prepared decoration on the next desktop window."""
         if frame is None:
@@ -453,6 +487,16 @@ class TrialRuntime(ManagedLibraryRuntime):
             finally:
                 self._prepared_display = None
 
+    def _save_state(self, operation, slot):
+        with self._lock:
+            player = getattr(self.active_process, 'player', None)
+            invoke = super()._save_state
+            if player is not None and (player.platform_id in (GENESIS, MASTER_SYSTEM)
+                                       or player.core_id in ('desmume', 'desmume2015',
+                                                            'mupen64plus_next', 'puae2021')):
+                return player.during_state_transfer(operation, slot, invoke)
+            return invoke(operation, slot)
+
     def _create_player(self, *, title, on_stop, edition=None):
         from .desktop_player import DesktopPlayer
 
@@ -473,6 +517,8 @@ class TrialRuntime(ManagedLibraryRuntime):
         player = DesktopPlayer(title=title, on_stop=on_stop, on_state=on_state)
         if owner is not None:
             platform = owner.plan.request.platform_id
+            player.platform_id = platform
+            player.core_id = owner.plan.request.profile.core_id
             decoration = self._desktop_frames.get(platform)
             fullscreen = platform in self._fullscreen
             if self._prepared_display and self._prepared_display[0] == (platform, edition):

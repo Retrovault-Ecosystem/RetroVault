@@ -65,10 +65,12 @@ class ConfigWriter:
         with guard.directory(self.runtime_file.parent, create=True, lock=fcntl.LOCK_EX) as parent:
             self._publish(parent, parent.info(self.runtime_file.name), data)
 
-    def update(self, overrides):
+    def update(self, overrides, *, check_current=None):
         self._validate_mapping(overrides)
         # Hold one lock and one base version from the read through publication.
         with guard.directory(self.runtime_file.parent, create=True, lock=fcntl.LOCK_EX) as parent:
             current = parent.info(self.runtime_file.name)
             existing = self._read_existing(parent, current)
+            if check_current is not None:
+                check_current(existing)
             self._publish(parent, current, _merge_config(existing, overrides))

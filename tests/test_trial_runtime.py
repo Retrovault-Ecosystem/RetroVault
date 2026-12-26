@@ -21,6 +21,25 @@ from services.libretro_runtime.harmless_backend import HarmlessQtSession
 from services.libretro_runtime.input import Joypad
 
 
+@pytest.mark.parametrize('platform, core, hold', [
+    (trial.GENESIS, 'genesis_plus_gx', True), (trial.MASTER_SYSTEM, 'gearsystem', True),
+    (trial.N64, 'mupen64plus_next', True), (trial.NDS, 'desmume', True),
+    (NES, 'fceumm', False), (SNES, 'snes9x', False),
+])
+@pytest.mark.parametrize('operation', ['SAVE_STATE', 'LOAD_STATE'])
+def test_state_audio_hold_is_scoped_and_never_repeats_the_command(monkeypatch, platform, core, hold, operation):
+    player = SimpleNamespace(platform_id=platform, core_id=core,
+                             during_state_transfer=Mock(side_effect=lambda op, slot, call: call(op, slot)))
+    runtime = trial.TrialRuntime.__new__(trial.TrialRuntime)
+    trial.ManagedLibraryRuntime.__init__(runtime)
+    runtime._run = SimpleNamespace(player=player)
+    command = Mock(return_value=True)
+    monkeypatch.setattr(trial.ManagedLibraryRuntime, '_save_state', command)
+    assert runtime._save_state(operation, 8)
+    command.assert_called_once_with(operation, 8)
+    assert player.during_state_transfer.call_count == int(hold)
+
+
 def test_desktop_trial_keeps_its_console_switches_out_of_regular_settings(tmp_path, monkeypatch):
     from config import ConfigLoader
     from services.settings.service import SettingsService

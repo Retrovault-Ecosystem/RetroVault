@@ -14,6 +14,7 @@ from services.libretro_runtime.core_profiles import CoreBuildPin, core_profile_f
 from services.libretro_runtime.harmless_backend import HarmlessQtSession
 from services.libretro_runtime.input import Joypad
 from services.libretro_runtime.library_supervisor import result_record
+from services.libretro_runtime.pcm_resample import JAGUAR_NTSC_FPS
 from services.libretro_runtime.profiled_request import ProfiledCoreRequest, ProfiledWorkerPlan
 from services.libretro_runtime.worker_persistence import (
     SaveBinding, SavePayload, SaveResult, StartupSram, StartupSramReceipt, StateCommand,
@@ -29,7 +30,7 @@ def _plan(platform=NES):
     pin = PinnedCoreArtifact(profile.filename, 100, '1' * 64)
     request = ProfiledCoreRequest(
         'fixture', platform, pin, CoreBuildPin(pin, profile.source_commit, '2'*64),
-        '/d1/core/' + profile.filename, '/d1/content/game.' + ('nes' if platform == NES else 'sfc'),
+        '/d1/core/' + profile.filename, '/d1/content/game' + sorted(profile.content_suffixes)[0],
         '3'*64, 'fixture-1', (('example', 'enabled'),),
     )
     return ProfiledWorkerPlan(request, '4'*64, '5'*64, '6'*64, candidate_sha256='7'*64)
@@ -40,6 +41,10 @@ class SyntheticCore(HarmlessQtSession):
         assert startup_deadline_ns > monotonic_ns()
         super().__init__(request)
         self.av.timing.sample_rate = request.profile.sample_rate_hz
+        if request.profile.core_id == 'parallel_n64':
+            self.av.timing.fps = 48681812 / (525 * (48681812 // 60 // 525))
+        if request.profile.core_id == 'virtualjaguar':
+            self.av.timing.fps = JAGUAR_NTSC_FPS
         self.input = Joypad()
         self.options = dict(request.expected_options)
         self.threads = {get_ident()}
@@ -126,7 +131,7 @@ class Desktop:
         worker.play(self, self.plan, self.deadline, session_factory=self.make_session)
 
 
-@pytest.mark.parametrize('platform', [NES, SNES])
+@pytest.mark.parametrize('platform', worker.SUPPORTED)
 def test_interactive_clock_transfer_and_save_order(platform):
     desktop = Desktop(platform)
     packets = []
@@ -141,7 +146,12 @@ def test_interactive_clock_transfer_and_save_order(platform):
                 assert deadline == desktop.deadline
                 assert payload[:-size] == desktop.core.picture[2]
                 assert size >= 9600
-                desktop.inbox.append(('INPUT', {'buttons': 256}, b''))
+                controls = {'buttons': 256}
+                if platform == 'platform.nintendo.n64':
+                    controls['stick'] = [0, 0]
+                if platform == 'platform.nintendo.ds':
+                    controls['touch'] = None
+                desktop.inbox.append(('INPUT', controls, b''))
             else:
                 assert 0 < deadline - monotonic_ns() <= 250_000_000
                 assert fields['width'] == fields['height'] == 0 and len(payload) == size

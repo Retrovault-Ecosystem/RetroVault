@@ -1,6 +1,37 @@
 from services.presentation.platform_policy import (
     PlatformPresentationPolicyRegistry,
 )
+from services.emulators.models import ATARI_ST, ATARI_XL, DIRECT_PLATFORMS, JAGUAR, NDS, NEO_GEO, SC3000
+from services.libretro_runtime.core_profiles import core_profile_for
+
+
+# Supplement missing RVDB cartridge routes using the Systems page's
+# platform IDs. Only unambiguous, profiled cartridges get a Library route.
+# Do not infer support from file types advertised by a shared core.
+_SUPPLEMENTAL_IDS = frozenset(
+    platform
+    for platform, title in DIRECT_PLATFORMS
+    if platform.startswith('libretro.') or platform in (ATARI_ST, ATARI_XL, JAGUAR, NDS, SC3000)
+)
+
+
+def _supplemental_routes():
+    routes = {}
+    for platform, title in DIRECT_PLATFORMS:
+        if platform not in _SUPPLEMENTAL_IDS:
+            continue
+        for suffix in core_profile_for(platform).content_suffixes:
+            # These formats have multiple owners. Resolve each from
+            # the bytes and applicable folder rules in the Library scanner.
+            if suffix in ('.bin', '.sna', '.prg'):
+                continue
+            if suffix in routes:
+                raise ValueError(f'Ambiguous Library extension {suffix}')
+            routes[suffix] = (title, platform)
+    return routes
+
+
+SUPPLEMENTAL_ROUTES = _supplemental_routes()
 
 
 # Historical Library display-name compatibility.
@@ -41,6 +72,16 @@ PLATFORM_ALIASES = {
     'Sega Master System': 'platform.sega.master.system',
     'SG-1000': 'platform.sega.sg1000',
     'Sega SG-1000': 'platform.sega.sg1000',
+    'Game Boy': 'platform.nintendo.game.boy',
+    'Nintendo Game Boy': 'platform.nintendo.game.boy',
+    'Game Boy Color': 'platform.nintendo.game.boy.color',
+    'Nintendo Game Boy Color': 'platform.nintendo.game.boy.color',
+    'Game Boy Advance': 'platform.nintendo.game.boy.advance',
+    'Nintendo Game Boy Advance': 'platform.nintendo.game.boy.advance',
+    'Atari 2600': 'platform.atari.2600',
+    'Atari 5200': 'platform.atari.5200',
+    'Atari 7800': 'platform.atari.7800',
+    'Atari Lynx': 'platform.atari.lynx',
 }
 
 
@@ -86,6 +127,10 @@ class CoreMapper:
     ):
         if not isinstance(platform, str):
             return ""
+        if platform == NEO_GEO:
+            return _libretro_filename('fbneo')
+        if platform in _SUPPLEMENTAL_IDS:
+            return core_profile_for(platform).filename
         platform_id = (
             platform if platform in PlatformPresentationPolicyRegistry.canonical_platform_ids()
             else PLATFORM_ALIASES.get(platform, "")

@@ -6,7 +6,7 @@ from time import monotonic_ns
 from typing import Protocol
 
 from .core_acquisition import PinnedCoreArtifact
-from .core_profiles import core_profile_for
+from .core_profiles import profile_for_route
 from .core_selection import DirectCoreCandidate
 from .launch_boundary import digest, hex_digest
 from .profiled_request import ProfiledWorkerPlan
@@ -174,7 +174,7 @@ class ManagedLibraryRuntime:
         self.last_error: str | None = None
 
     def approved_core(self, platform_id: str) -> PinnedCoreArtifact:
-        profile = core_profile_for(platform_id)
+        profile = profile_for_route(platform_id)
         if self._authority is None:
             raise ValueError(_UNAVAILABLE)
         artifact = self._authority.approved_core(platform_id)
@@ -201,7 +201,7 @@ class ManagedLibraryRuntime:
             self.clear_exited_process()
             self.last_error = None
             try:
-                if type(candidate) is not DirectCoreCandidate or self.approved_core(candidate.platform_id) != candidate.core:
+                if type(candidate) is not DirectCoreCandidate or self.approved_core(candidate.route) != candidate.core:
                     raise ValueError('The selected Library edition requires the exact approved core.')
                 deadline = monotonic_ns() + _START_NS
                 run = self._authority.reserve(candidate, deadline)

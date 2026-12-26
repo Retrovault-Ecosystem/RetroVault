@@ -1,4 +1,4 @@
-"""One private, user-operated EmuMovies download. Runs apart from Qt.
+"""Private, user-operated EmuMovies transfers. Runs apart from Qt.
 
 Invoked by RetroVault with the distribution Python + WebKitGTK. No JavaScript
 injection, form handling, web scraping, credential interchange or persistent
@@ -7,6 +7,7 @@ directory: the chosen media and its original display name.
 """
 from pathlib import Path
 import os
+import re
 import shutil
 import stat
 import sys
@@ -16,6 +17,7 @@ LOGIN = 'https://emumovies.com/login/'
 MAX_FILE = 4 * 1024**3
 RESERVE = 256 * 1024**2
 FORMATS = {'.7z', '.zip', '.rar', '.jpg', '.jpeg', '.png', '.webp', '.mp4'}
+COLLECTION = re.compile(r'https://emumovies\.com/files/file/([1-9][0-9]{0,8})-[a-z0-9-]{1,160}/')
 
 
 def approved(url, *, download=False):
@@ -40,6 +42,8 @@ def allowed(name, size, free):
 
 
 class Session:
+    queue = False
+
     def __init__(self, url, directory):
         self.category = url
         self.directory = directory
@@ -51,7 +55,7 @@ class Session:
         self.window.set_default_size(1010, 720)
         self.window.connect('delete-event', self.stop)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        tools = Gtk.Box(spacing=9, margin=10)
+        tools = self.tools = Gtk.Box(spacing=9, margin=10)
         self.window.add(box)
         box.pack_start(tools, False, False, 0)
         context = WebKit2.WebContext.new_ephemeral()
@@ -73,7 +77,7 @@ class Session:
         self.view.connect('load-failed', self.failed_page)
         self.view.connect('web-process-terminated', lambda *_: self.finish(2))
         for title, slot in (('Back', self.view.go_back), ('Sign in', lambda: self.view.load_uri(LOGIN)),
-                            ('Browse selected media', lambda: self.view.load_uri(self.category))):
+                            ('Browse selected media', self.browse)):
             button = Gtk.Button(label=title)
             button.connect('clicked', lambda _, fn=slot: fn())
             tools.pack_start(button, False, False, 0)
@@ -89,6 +93,9 @@ class Session:
         box.pack_start(self.view, True, True, 0)
         self.window.show_all()
         self.view.load_uri(LOGIN)
+
+    def browse(self):
+        self.view.load_uri(self.category)
 
     @staticmethod
     def deny(_, request):
@@ -123,7 +130,12 @@ class Session:
         self.info.set_text('This window stays on EmuMovies. For other sites, use your regular browser.')
         return True
 
-    def failed_page(self, *args):
+    def failed_page(self, _view, _event, _uri, error):
+        # An attachment stops page navigation. This can arrive immediately
+        # before OR after download-started, and is not a failed page.
+        if error.matches(WebKit2.policy_error_quark(),
+                         WebKit2.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
+            return True
         if not self.current:
             self.info.set_text('If the page did not open, use your browser and then Choose local file in RetroVault.')
         return True
@@ -148,6 +160,11 @@ class Session:
                 raise ValueError
             self.limit = size
             self.name = filename
+            if self.queue:
+                # The member already selected the collection in RetroVault and
+                # clicked the site's own Download button for that exact pack.
+                self.receive()
+                return True
             size_note = f'{size/1024**2:,.1f} MB' if size else 'Size unknown, up to 4 GB'
             self.confirm = Gtk.MessageDialog(transient_for=self.window, modal=True,
                                              message_type=Gtk.MessageType.QUESTION,
@@ -167,6 +184,9 @@ class Session:
         if answer != Gtk.ResponseType.OK:
             self.stop()
             return
+        self.receive()
+
+    def receive(self):
         try:
             self.current.set_allow_overwrite(False)
             self.current.set_destination(self.path.as_uri())
@@ -202,7 +222,10 @@ class Session:
         except (OSError, ValueError):
             self.finish(2)
         else:
-            self.finish(0)
+            self.delivered()
+
+    def delivered(self):
+        self.finish(0)
 
     def stop(self, *_):
         self.finish(1)
@@ -219,21 +242,141 @@ class Session:
         Gtk.main_quit()
 
 
-def main(url, folder):
-    global Gtk, WebKit2
+def is_collection(url, expected):
+    """Permit queue handoff only from the selected, visible official file page."""
+    if not approved(url) or not (match := COLLECTION.fullmatch(expected)):
+        return False
+    path = urlsplit(url).path
+    return bool(re.fullmatch(r'/files/file/' + match[1] + r'-[a-z0-9-]+/?', path))
+
+
+class Collections(Session):
+    """One ephemeral context. The pipe carries only pack routes and fixed events."""
+
+    queue = True
+
+    def __init__(self, url, directory):
+        self.document = self.transfer = None
+        super().__init__(url, directory)
+        self.view.connect('load-changed', self.page_changed)
+        self.base = directory
+        self.sequence = 0
+        self.state = 'login'
+        self.command = bytearray()
+        self.info.set_text('Sign in on EmuMovies, then choose Continue to Media Studio. '
+                           'Closing the session clears website data.')
+        self.proceed = Gtk.Button(label='Continue to Media Studio')
+        self.proceed.connect('clicked', self.resume)
+        self.tools.pack_start(self.proceed, False, False, 0)
+        self.proceed.show()
+        os.set_blocking(0, False)
+        GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.receive_command)
+
+    def notify(self, status):
+        self.document = self.transfer = None
+        self.window.hide()
+        self.state = 'idle'
+        print(status, flush=True)
+
+    def resume(self, *_):
+        if self.current:
+            return
+        if self.state == 'login':
+            self.notify('READY')
+        elif self.state == 'pack':
+            self.notify(f'SKIP {self.sequence}')
+
+    def receive_command(self, _, condition):
+        try:
+            if condition & (GLib.IO_HUP | GLib.IO_ERR):
+                self.stop()
+                return False
+            raw = os.read(0, 512)
+            self.command.extend(raw)
+            if not raw or len(self.command) > 384 or self.state != 'idle':
+                raise ValueError
+            if b'\n' not in self.command:
+                return True
+            url = self.command.decode('ascii').removesuffix('\n')
+            self.command.clear()
+            if not COLLECTION.fullmatch(url):
+                raise ValueError
+            self.sequence += 1
+            self.category = url
+            self.directory = self.base / str(self.sequence)
+            self.directory.mkdir(mode=0o700)
+            self.path = self.directory / 'media'
+            self.name = None
+            self.limit = 0
+            self.progress.set_fraction(0)
+            self.state = 'pack'
+            self.proceed.set_label('Skip pack')
+            self.proceed.set_sensitive(True)
+            self.info.set_text('Choose Download on this EmuMovies page. Only matching files will be added.')
+            self.window.present()
+            self.browse()
+            return True
+        except (ValueError, OSError):
+            self.finish(2)
+            return False
+
+    def page_changed(self, view, event):
+        # get_uri() can temporarily show the next request before it becomes a
+        # document. Only a committed main page can identify this collection.
+        if event == WebKit2.LoadEvent.COMMITTED:
+            self.transfer = None
+            self.document = (self.sequence if self.state == 'pack'
+                             and is_collection(view.get_uri(), self.category) else None)
+
+    def policy(self, view, decision, kind):
+        if (kind == WebKit2.PolicyDecisionType.RESPONSE and self.document is not None
+                and decision.is_main_frame_main_resource()):
+            uri = decision.get_response().get_uri()
+            self.transfer = uri if approved(uri, download=True) else None
+        return super().policy(view, decision, kind)
+
+    def _requested(self, download):
+        if (self.state != 'pack' or self.document != self.sequence
+                or download.get_web_view() is not self.view):
+            return False
+        request = download.get_request().get_uri()
+        if not approved(request, download=True):
+            return False
+        if urlsplit(request).path.startswith('/files/file/') and not is_collection(request, self.category):
+            return False
+        # WebKit restores the page address on either side of download-started.
+        # In the early order require the exact main response and download URL.
+        current = self.view.get_uri()
+        return is_collection(current, self.category) or current == self.transfer == request
+
+    def started(self, context, download):
+        if not self._requested(download):
+            download.cancel()
+            self.info.set_text('Choose Browse selected media to return to the requested pack.')
+            return
+        self.transfer = None
+        self.proceed.set_sensitive(False)
+        super().started(context, download)
+
+    def delivered(self):
+        self.notify(f'FILE {self.sequence}')
+
+
+def main(url, folder, mode='one'):
+    global GLib, Gtk, WebKit2
     directory = Path(folder)
     info = directory.lstat()
-    if (not approved(url) or not url.startswith('https://emumovies.com/files/')
+    if (mode not in ('one', 'collections') or not approved(url) or not url.startswith('https://emumovies.com/files/')
             or not directory.is_absolute() or not stat.S_ISDIR(info.st_mode)
             or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(directory.iterdir())):
         return 2
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('WebKit2', '4.1')
-    from gi.repository import Gtk, WebKit2
+    from gi.repository import GLib, Gtk, WebKit2
     if not Gtk.init_check()[0] or (WebKit2.get_major_version(), WebKit2.get_minor_version()) < (2, 40):
         return 4
-    session = Session(url, directory)
+    session = (Collections if mode == 'collections' else Session)(url, directory)
     Gtk.main()
     return session.result
 

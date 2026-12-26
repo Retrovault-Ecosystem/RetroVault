@@ -56,6 +56,54 @@ assert not sys.stdin.read()
 """)
 
 
+def test_setup_profile_uses_only_inherited_private_folder(tmp_path, monkeypatch):
+    from services import file_guard as guard
+
+    private, moved = tmp_path/'private', tmp_path/'original'
+    private.mkdir(mode=0o700)
+    with guard.directory(private) as held, guard.directory(tmp_path) as other:
+        alias = Path(f'/proc/self/fd/{held.fd}')
+        monkeypatch.setenv('HOME', str(alias))
+        with pytest.raises(guard.Changed):
+            guard.Snapshot(alias/'example')
+        with guard.installer_profile(held.fd):
+            private.rename(moved)
+            private.mkdir()
+            guard.Snapshot(alias/'config'/'test').publish(b'private')
+            assert (moved/'config/test').read_bytes() == b'private'
+            assert not list(private.iterdir())
+            (moved/'link').symlink_to(private)
+            with pytest.raises(guard.Changed):
+                guard.Snapshot(alias/'link'/'test')
+            with pytest.raises(guard.Changed):
+                guard.Snapshot(Path(f'/proc/self/fd/{other.fd}')/'test')
+            with pytest.raises(ValueError):
+                guard.Snapshot(alias/'..'/'test')
+        with pytest.raises(guard.Changed):
+            guard.Snapshot(alias/'example')
+
+
+def test_setup_profile_rejects_wrong_reused_or_shared_descriptor(tmp_path, monkeypatch):
+    from services import file_guard as guard
+
+    one, other = tmp_path/'one', tmp_path/'other'
+    one.mkdir(mode=0o700)
+    other.mkdir(mode=0o700)
+    with guard.directory(one) as held, guard.directory(other) as different:
+        alias = Path(f'/proc/self/fd/{held.fd}')
+        monkeypatch.setenv('HOME', str(alias))
+        with pytest.raises(guard.Changed), guard.installer_profile(different.fd):
+            pytest.fail('wrong fd')
+        one.chmod(0o750)
+        with pytest.raises(guard.Changed), guard.installer_profile(held.fd):
+            pytest.fail('shared profile')
+        one.chmod(0o700)
+        with guard.installer_profile(held.fd):
+            os.dup2(different.fd, held.fd)
+            with pytest.raises(guard.Changed):
+                guard.Snapshot(alias/'test')
+
+
 def test_hung_step_and_ignoring_descendant_are_stopped(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         _run(tmp_path, """

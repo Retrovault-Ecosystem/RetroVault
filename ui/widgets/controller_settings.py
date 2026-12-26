@@ -109,9 +109,9 @@ class ControllerSettings(QGroupBox):
         self.devices = []
         self.saved = from_config(service.config_loader.load())
         layout = QVBoxLayout(self)
-        note = QLabel('Choose a player and a device below. Preview checks your choices before you apply them. '
-                      'Changes take effect the next time you play. These profiles are for RetroArch and standalone Snes9x. '
-                      'In Managed Libretro, press F1 during a game to see the controls.')
+        note = QLabel('In Managed Libretro, press F1 during a game to see the controls. '
+                      'Use the profiles below for other players. Preview your choices before you apply them. '
+                      'Changes take effect the next time you play.')
         note.setToolTip('Keyboard options include arrows, Return, Tab, Space and A–Z. '
                         'For gamepads, b0 means button 0. Use a0:+ or a0:- for the two directions on axis 0. '
                         'Button numbers can differ between players. Check each controller before relying on it.')
@@ -119,8 +119,11 @@ class ControllerSettings(QGroupBox):
         layout.addWidget(note)
         tabs = QTabWidget()
         tabs.setObjectName('ControllerTabs')
-        self.editors = {backend: BackendEditor(backend) for backend in ('retroarch', 'snes9x')}
+        self.editors = {}
         for backend, label in (('retroarch', 'RetroArch'), ('snes9x', 'Native Snes9x')):
+            if backend == 'retroarch' and not service.has_retroarch:
+                continue
+            self.editors[backend] = BackendEditor(backend)
             tabs.addTab(self.editors[backend], label)
         layout.addWidget(tabs)
         actions = QHBoxLayout()
@@ -163,7 +166,7 @@ class ControllerSettings(QGroupBox):
                                 if profile['mode'] == 'managed' for p in profile['players'])
             devices = self.inventory.snapshot() if needs_devices else []
             for backend in self.editors:
-                resolved_profile({'controllers': values}, backend, devices)
+                resolved_profile({'controllers': {**self.saved, **values}}, backend, devices)
         except (OSError, ValueError) as exc:
             self.status.setText(f'Preview: {exc}')
             return

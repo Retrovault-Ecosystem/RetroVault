@@ -8,7 +8,7 @@ import subprocess
 from time import monotonic_ns
 from zlib import crc32
 
-from services.libretro_runtime.core_profiles import core_profile_for
+from services.libretro_runtime.core_profiles import profile_for_route
 from services.libretro_runtime.core_selection import ResolvedContent, _member_path
 from services.libretro_runtime.launch_boundary import canonical
 from services.libretro_runtime.linux_backing_store import _open_regular_source, _source_identity
@@ -80,6 +80,7 @@ def _read(fd, args, limit, deadline):
 def _entries(raw, suffixes):
     """Accept only unambiguous regular files with an exact size and CRC."""
     members = {}
+    disc = False
     seen = set()
     for record in raw.decode('utf-8').strip('\n').split('\n\n'):
         fields = {}
@@ -92,6 +93,8 @@ def _entries(raw, suffixes):
         if name in seen or len(seen) >= 8192:
             raise ValueError('Duplicate or excessive 7z entries.')
         seen.add(name)
+        if PurePosixPath(name).suffix.lower() in {'.cue', '.gdi', '.ccd', '.mds'}:
+            disc = True
         if PurePosixPath(name).suffix.lower() not in suffixes:
             continue
         _member_path(name)
@@ -105,6 +108,8 @@ def _entries(raw, suffixes):
         if (re.fullmatch('[0-9]{1,9}', size) and 0 < int(size) <= _ROM_LIMIT
                 and re.fullmatch('[0-9A-Fa-f]{8}', crc)):
             members[name] = (int(size), int(crc, 16))
+    if disc:
+        members = {name: item for name, item in members.items() if not name.casefold().endswith('.bin')}
     if not members:
         raise ValueError('This 7z has no compatible unencrypted cartridge within the 16 MiB limit.')
     return members
@@ -113,7 +118,7 @@ def _entries(raw, suffixes):
 def _selected(source, platform, *, choose=None, expected=None, deadline=None):
     if not canonical(source) or PurePosixPath(source).suffix.lower() != '.7z':
         raise ValueError('Expected a local 7z archive.')
-    suffixes = core_profile_for(platform).content_suffixes
+    suffixes = profile_for_route(platform).content_suffixes
     with _open_regular_source(source) as (fd, before):
         if not 0 < before.st_size <= _MAX_SOURCE:
             raise ValueError('7z archive must be nonempty and at most 128 MiB.')
@@ -133,6 +138,33 @@ def _selected(source, platform, *, choose=None, expected=None, deadline=None):
         return name, data
 
 
+def genesis_bin_member(source, name):
+    """Bounded scan hint for an ambiguous member. Admission still reopens it."""
+    from services.libretro_runtime.cartridge_formats import genesis_cartridge
+    from .models import GENESIS
+
+    if not name.casefold().endswith('.bin'):
+        return False
+    _, data = _selected(source, GENESIS, expected=name)
+    return genesis_cartridge(data[:512], len(data))
+
+
+def scan_member(source, name, platform):
+    """Read one member through the bounded reader for identification only."""
+    _, data = _selected(source, platform, expected=name)
+    return data
+
+
+def mega_duck_member(source, name):
+    from services.libretro_runtime.cartridge_formats import mega_duck_cartridge
+    from .models import MEGA_DUCK
+
+    if not name.casefold().endswith('.bin'):
+        return False
+    _, data = _selected(source, MEGA_DUCK, expected=name)
+    return mega_duck_cartridge(data[:512], len(data))
+
+
 def resolve_archive(source, platform, choose):
     result = _selected(source, platform, choose=choose)
     if result is None:
@@ -145,7 +177,7 @@ def resolve_archive(source, platform, choose):
 
 def verified_member(candidate, deadline_ns):
     content = candidate.content
-    name, data = _selected(content.source_path, candidate.platform_id,
+    name, data = _selected(content.source_path, candidate.route,
                            expected=content.archive_member, deadline=deadline_ns)
     if (content.path != content.source_path + '/' + name
             or sha256(data).hexdigest() != content.sha256):

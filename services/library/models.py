@@ -54,3 +54,10 @@ class Game:
     artwork_items: tuple = ()
     artwork_style: str = ""
     artwork_choice: str = ""
+    # Read-only set membership from the current scan, never a saved launch command.
+    media_set: object = None
+    media_choices: tuple = ()
+    # Explanation for a temporary title card. Never a picture, pin or save identity.
+    artwork_note: str = ""
+    # Read-only lookup hint from the scan. Play still rechecks the selected file.
+    artwork_member: str = ""

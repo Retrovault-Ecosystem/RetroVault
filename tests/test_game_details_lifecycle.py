@@ -11,6 +11,7 @@ from ui.library.details.game_details import GameDetails
 @pytest.fixture(autouse=True)
 def _continue_without_cheats(
     monkeypatch,
+    retroarch_profile,
 ):
     """
     Legacy launch tests validate their original launch boundary,

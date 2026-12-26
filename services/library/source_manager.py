@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from config import ConfigLoader
 
@@ -17,6 +18,23 @@ class LibrarySource:
 
     path: str
 
+    # Empty tuple skips the whole file. Otherwise only these members are in
+    # the Library. Share the index across overlapping folders during a scan.
+    rom_choices: dict = field(default_factory=dict, repr=False, compare=False)
+
+
+def rom_choices(config):
+    result = {}
+    for source in config.get('library', {}).get('sources', ()):
+        if not source.get('enabled') or not source.get('rom_choices'):
+            continue
+        root = Path(source['path']).expanduser().resolve()
+        for relative, members in source['rom_choices'].items():
+            path = str(root / relative)
+            chosen = tuple(members)
+            if result.setdefault(path, chosen) != chosen:
+                raise ValueError('Overlapping game folders have conflicting import choices.')
+    return result
 
 
 class SourceManager:
@@ -31,6 +49,7 @@ class SourceManager:
     def sources(self):
 
         result = []
+        choices = rom_choices(self.config)
 
 
         for source in self.config.get("library", {}).get("sources", []):
@@ -48,7 +67,8 @@ class SourceManager:
 
                     type=source["type"],
 
-                    path=source["path"]
+                    path=source["path"],
+                    rom_choices=choices,
 
                 )
 

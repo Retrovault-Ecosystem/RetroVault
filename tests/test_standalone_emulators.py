@@ -35,11 +35,11 @@ def native(tmp_path, monkeypatch):
     adapter.shutdown()
 
 
-@pytest.mark.parametrize('platform,expected', [(SNES, 'snes9x'), ('platform.nintendo.nes', 'retroarch'),
-                                              ('platform.sega.genesis', 'retroarch'), ('SNES', 'retroarch')])
+@pytest.mark.parametrize('platform,expected', [(SNES, 'snes9x'), ('platform.nintendo.nes', 'libretro_direct'),
+                                              ('platform.sega.genesis', 'libretro_direct'), ('SNES', 'retroarch')])
 def test_explicit_canonical_platform_route(platform, expected):
-    assert selected_backend({'emulation': {'snes_backend': 'snes9x'}}, platform) == expected
-    assert selected_backend({}, platform) == 'retroarch'
+    assert selected_backend({'emulation': {'snes_backend': 'snes9x'}}, platform, installed=True) == expected
+    assert selected_backend({}, platform, installed=True) == ('retroarch' if platform == 'SNES' else 'libretro_direct')
 
 
 @pytest.mark.parametrize('section', [{'snes_backend': 'unknown'}, {'snes_backend': []},
@@ -284,6 +284,8 @@ def test_native_failure_does_not_fallback_or_write_history(tmp_path):
 
 def test_backend_can_change_for_next_launch(tmp_path):
     controller, session, game, calls = controller_setup(tmp_path)
+    controller.config['retroarch']['executable'] = '/usr/bin/true'
+    controller.config['emulation']['preferred_player'] = 'retroarch'
     controller.config['emulation']['snes_backend'] = 'retroarch'
     controller.core_resolver.resolve.return_value = SimpleNamespace(path='', message='No RA core')
     calls['choose_cheats'].return_value = []

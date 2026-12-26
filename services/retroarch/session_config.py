@@ -67,6 +67,7 @@ class RetroArchSessionConfig:
         core_options_path=None,
         *,
         shader_enabled=False,
+        system_bezel=False,
         save_values=None,
     ):
         self.directory.mkdir(
@@ -75,6 +76,19 @@ class RetroArchSessionConfig:
         )
 
         payload = self.BASELINE
+
+        if system_bezel:
+            if not shader_enabled:
+                raise ValueError('A system bezel needs its presentation preset.')
+            # Fit the cabinet to the full window. The preset fits the original
+            # core aspect and rotation to the glass, including vertical games.
+            # RetroArch's Full viewport (24) also overrides the frontend's
+            # initial 4:3 fit when force_aspect alone is ignored.
+            payload = payload.replace('aspect_ratio_index = "0"', 'aspect_ratio_index = "24"')
+            payload = payload.replace('video_force_aspect = "true"', 'video_force_aspect = "false"')
+            payload += ('video_scale_integer = "false"\n'
+                        'video_crop_overscan = "false"\n'
+                        'video_shader_delay = "0"\n')
 
         if save_values:
             allowed = {'savefile_directory', 'savestate_directory',

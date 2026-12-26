@@ -38,6 +38,50 @@ class ArchiveScanCache:
         stat = path.stat()
         return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
+    def inspect_members(self, archive, runtime, control):
+        """List once for import. Never poison the ordinary cache with a filtered choice."""
+        path = Path(archive).resolve()
+        before = self._signature(path)
+        members = tuple(runtime.playable_members(archive, control=control))
+        if self._signature(path) != before:
+            raise ValueError('The archive changed while reading its versions.')
+        preferred = runtime.preferred_from_members(archive, members)
+        if preferred:
+            entry = self.entries.get(str(path))
+            if (not isinstance(entry, dict) or entry.get('signature') != before
+                    or entry.get('member') != preferred):
+                self.entries[str(path)] = {'signature': before, 'member': preferred}
+                self.dirty = True
+        return members, preferred
+
+    def remember_choice(self, archive, allowed, preferred):
+        """Store the import hint beside, never in place of, the original preference."""
+        entry = self.entries.get(str(Path(archive).resolve()))
+        if isinstance(entry, dict) and preferred in allowed:
+            hint = {'allowed': list(allowed), 'preferred': preferred}
+            if entry.get('import_choice') != hint:
+                entry['import_choice'] = hint
+                self.dirty = True
+
+    def chosen_member(self, archive, runtime, allowed, control):
+        """Avoid starting 7-Zip for every filtered archive on every Library refresh."""
+        path = Path(archive).resolve()
+        entry = self.entries.get(str(path))
+        if isinstance(entry, dict) and entry.get('signature') == self._signature(path):
+            hint = entry.get('import_choice')
+            if isinstance(hint, dict) and hint.get('allowed') == list(allowed):
+                name = hint.get('preferred')
+                if ArchiveRuntime.playable_name(name) and name in allowed:
+                    return name
+        members, _ = self.inspect_members(archive, runtime, control)
+        permitted = set(allowed)
+        available = [m for m in members if m in permitted]
+        if not available:
+            return None
+        preferred = runtime.preferred_from_members(archive, available)
+        self.remember_choice(archive, allowed, preferred)
+        return preferred
+
     def preferred_member(self, archive, runtime, *, control=None):
         path = Path(archive).expanduser().resolve()
         try:
@@ -60,6 +104,41 @@ class ArchiveScanCache:
             self.entries[key] = {"signature": signature, "member": member}
             self.dirty = True
         return member
+
+    def genesis_bin(self, archive, member):
+        """Do not unpack the same raw cartridge on every Library refresh."""
+        from services.emulators.managed_archive import genesis_bin_member
+
+        return self._hint(archive, member, 'genesis_bin_v1', genesis_bin_member)
+
+    def mega_duck_bin(self, archive, member):
+        from services.emulators.managed_archive import mega_duck_member
+
+        return self._hint(archive, member, 'mega_duck_bin_v1', mega_duck_member)
+
+    def cartridge_hint(self, archive, member, check, choices):
+        """Retain only a valid console hint for the exact inspected member."""
+        return self._hint(archive, member, 'cartridge_v1', check, choices=choices)
+
+    def _hint(self, archive, member, key, check, *, choices=None):
+        path = Path(archive).expanduser().resolve()
+        before = self._signature(path)
+        entry = self.entries.get(str(path))
+        matched = (isinstance(entry, dict) and entry.get('signature') == before
+                   and entry.get('member') == member)
+        if matched:
+            hint = entry.get(key)
+            if choices is None and type(hint) is bool:
+                return hint
+            if choices and type(hint) is str and hint in choices:
+                return hint
+        result = check(str(path), member)
+        if self._signature(path) != before:
+            raise ValueError('The archive changed during identification.')
+        if matched:
+            entry[key] = result
+            self.dirty = True
+        return result
 
     def flush(self):
         if not self.dirty:

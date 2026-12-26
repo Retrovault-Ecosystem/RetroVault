@@ -98,7 +98,7 @@ def environment(tmp_path, monkeypatch, request):
     resources = tmp_path / 'assets'
     settings = {'retroarch': {'executable': str(executable), 'primary_config': str(primary),
                               'cores': {'directory': str(core.parent)}},
-                'library': {'sources': []},
+                'library': {'sources': []}, 'emulation': {'preferred_player': 'retroarch'},
                 'paths': {kind: {'directory': str(resources / kind)}
                           for kind in ('overlays', 'shaders', 'artwork')}}
     for identity in qualification.PLATFORMS.values():

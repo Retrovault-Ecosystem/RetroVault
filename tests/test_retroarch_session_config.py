@@ -5,6 +5,28 @@ from services.retroarch.session_config import (
 )
 
 
+def test_only_verified_system_bezels_get_a_full_window_with_unmodified_content(tmp_path):
+    import pytest
+    from services.presentation.system_bezels import ARCADE, NEO_GEO, SYSTEM_BEZELS, session_bezel
+    runtime = RetroArchSessionConfig(tmp_path)
+    preset = SYSTEM_BEZELS[ARCADE].preset
+    assert session_bezel(ARCADE, str(preset))
+    assert not session_bezel(ARCADE, str(tmp_path / preset.name))
+    with pytest.raises(ValueError):
+        session_bezel(NEO_GEO, str(preset))
+    with pytest.raises(ValueError):
+        runtime.create(system_bezel=True)
+    active = Path(runtime.create(shader_enabled=True, system_bezel=True)).read_text()
+    assert active.count('aspect_ratio_index =') == 1 and 'aspect_ratio_index = "24"' in active
+    assert 'video_force_aspect = "false"' in active
+    assert 'video_crop_overscan = "false"' in active and 'video_scale_integer = "false"' in active
+    assert 'video_shader_enable = "true"' in active and 'video_shader_delay = "0"' in active
+    assert 'input_overlay_enable = "false"' in active
+    assert Path(runtime.create()).read_text() == runtime.BASELINE
+    runtime.cleanup()
+    assert not list(tmp_path.iterdir())
+
+
 def test_session_config_creates_clean_presentation_baseline(
     tmp_path,
 ):

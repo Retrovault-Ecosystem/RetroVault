@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from services.library.presentation_studio import LibraryPresentationStudioService
-from services.media_paks import NES, SNES, CONSOLES
+from services.media_paks import GENESIS, NES, SNES, CONSOLES
 from PyQt6.QtCore import Qt, QSize, QRect
 from PyQt6.QtGui import QPixmap, QColor, QImageReader, QFontMetrics
 from ui.pages.media_paks import Themes, Bezels, Overlays, Movies
@@ -41,7 +41,8 @@ from services.presentation.visual_discovery import (
     VisualAssetDiscovery,
 )
 
-_DESKTOP_ORIGINALS = {'rvv.overlay.nes.classic': NES, 'rvv.overlay.snes.classic': SNES}
+_DESKTOP_ORIGINALS = {'rvv.overlay.nes.classic': NES, 'rvv.overlay.snes.classic': SNES,
+                      'rvv.overlay.genesis.classic': GENESIS}
 
 
 @dataclass(frozen=True)
@@ -159,9 +160,11 @@ class NativeVisualsPage(QWidget):
         presentation_store=None,
         current_game_provider=None,
         presentation_resolver_provider=None,
+        has_retroarch=True,
     ):
         super().__init__()
 
+        self.has_retroarch = has_retroarch
         self.native_visual_service = (
             native_visual_service
             or NativeVisualService()
@@ -511,7 +514,7 @@ class NativeVisualsPage(QWidget):
         self.tabs.setUsesScrollButtons(True)
         shell.addWidget(self.tabs, 1)
         self.packs = QStackedWidget()
-        self.shelf = PackShelf()
+        self.shelf = PackShelf(has_retroarch=self.has_retroarch)
         self.included = QWidget()
         self.packs.addWidget(self.shelf)
         self.packs.addWidget(self.included)
@@ -519,13 +522,13 @@ class NativeVisualsPage(QWidget):
         self.sounds = EditorTab('sound')
         self.themes = Themes()
         self.bezels = Bezels()
-        self.creators = Overlays()
+        self.creators = Overlays(has_retroarch=self.has_retroarch)
         self.movies = Movies()
         for page, name, tip in (
             (self.packs, 'Media Packs', 'Browse the included collections and choose optional downloads.'),
             (self.artwork, 'Artwork', 'Choose a game to manage its covers, logos, screenshots and more.'),
             (self.themes, 'Themes', 'Try a new color for the menus and Library.'),
-            (self.bezels, 'Bezels', 'Choose an included frame, use your own picture or download a single border for NES or SNES.'),
+            (self.bezels, 'Bezels', 'Preview system bezels, including Arcade and Neo Geo, or choose a game border.'),
             (self.movies, 'Videos', 'Add video previews to your games or link a folder of movies.'),
             (self.sounds, 'Sounds', 'Choose a sound for moving between menus or keep them silent.'),
             (self.creators, 'Creators', 'Explore the people and sites behind these collections.'),
@@ -850,6 +853,14 @@ class NativeVisualsPage(QWidget):
             self.clear_filters(force=True)
 
     def show_included(self, *, system='', kind=''):
+        if not self.has_retroarch:
+            self.tabs.setCurrentWidget(self.bezels)
+            if system in CONSOLES:
+                self.bezels.reset_edition()
+                self.bezels.console.setCurrentIndex(self.bezels.console.findData(system))
+                self.bezels.mode.setCurrentIndex(self.bezels.mode.findData('classic'))
+                self.bezels.mode.setFocus()
+            return
         self.tabs.setCurrentWidget(self.packs)
         self.packs.setCurrentWidget(self.included)
         self._pack_system = system
@@ -1246,6 +1257,8 @@ class NativeVisualsPage(QWidget):
         self.refresh_visuals()
 
     def refresh_visuals(self):
+        if not self.has_retroarch:
+            return  # The built-in managed bezels have no RetroArch deployment status.
         preserve_asset_id = (
             self._selected_asset_id()
         )

@@ -9,6 +9,22 @@ _ALIASES = {
     'platform.nintendo.snes': 'snes super nintendo entertainment system',
     'platform.sega.genesis': 'genesis mega drive megadrive',
     'platform.sega.master.system': 'master system sms',
+    'platform.sega.game.gear': 'game gear gamegear gg',
+    'platform.nintendo.game.boy': 'game boy gameboy gb',
+    'platform.nintendo.game.boy.color': 'game boy color gameboy colour gbc',
+    'platform.nintendo.game.boy.advance': 'game boy advance gameboy gba',
+    'platform.atari.2600': 'atari 2600 vcs a26',
+    'platform.atari.7800': 'atari 7800 prosystem a78',
+    'libretro.nec.pc.engine.turbografx.16': 'nec pc engine pcengine turbografx 16 tg16 pce',
+    'libretro.nec.supergrafx': 'nec supergrafx sgx',
+    'libretro.bandai.wonderswan': 'bandai wonderswan ws',
+    'libretro.bandai.wonderswan.color': 'bandai wonderswan color colour wsc',
+    'libretro.nintendo.virtual.boy': 'nintendo virtual boy virtualboy vb',
+    'libretro.sega.32x': 'sega 32x mega drive genesis mars',
+    'libretro.other.handhelds.watara.supervision': 'watara supervision sv',
+    'libretro.other.handhelds.arduboy': 'arduboy',
+    'libretro.virtual.consoles.chip.8': 'chip 8 chip8 s chip xo chip',
+    'libretro.virtual.consoles.wasm.4': 'wasm 4 wasm4',
 }
 
 

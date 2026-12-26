@@ -29,6 +29,7 @@ class ArtworkJobs(QObject):
         self.discovery = discovery
         self.worker = None
         self.closing = self.pending = False
+        self._imported = set()
         self.status = ''
         self.failures = []
         self.total = self.count = 0
@@ -96,6 +97,13 @@ class ArtworkJobs(QObject):
             return
         shelf.remember(config, self.library.all_games)
         self.pending = self.options.missing or bool(self.options.days)
+        if self.pending:
+            # Use only the committed selection. A skipped ROM or a sibling
+            # elsewhere in the same folder is never a request.
+            imported = result.get('discovered') if isinstance(result, dict) else None
+            self._imported.update(str(game.rom) for game in getattr(imported, 'games', ()))
+        else:
+            self._imported.clear()
 
     def _after_scan(self):
         if self.pending and self.worker is None and not self.discovery.busy and not self.closing:
@@ -153,10 +161,13 @@ class ArtworkJobs(QObject):
                 if prior != (game.artwork, game.artwork_style):
                     self._redraw(game)
 
-    def start(self, mode, games, options=None):
+    def start(self, mode, games, options=None, *, individual=False):
         if self.closing or self.worker or self.discovery.busy:
             self._tell('Wait for the current scan or download to finish.')
             return False
+        # Historic profiles may have saved every image type and region. Those
+        # preferences must never cause a new automatic bulk transfer.
+        primary = (mode == 'auto' or not individual or options is None or options.roles == ('front',))
         options = options or self.options
         if mode == 'auto' and not (options.missing or options.days):
             return False
@@ -172,6 +183,13 @@ class ArtworkJobs(QObject):
             targets = tuple(Target.from_game(g) for key, g in selected.items() if key)
             if not targets:
                 raise ValueError('Choose a game currently in the Library.')
+            # Unselected copies can veto an extra picture. Never queue them.
+            chosen = {id(g) for g in selected.values()}
+            systems = {target.platform for target in targets}
+            others = tuple(Target.from_game(g) for g in self.library.all_games
+                           if id(g) not in chosen and getattr(g, 'rvdb_platform_id', '') in systems)
+            if not primary and (len(targets) != 1 or options.regions):
+                raise ValueError('Choose one game to request other picture types.')
         except (OSError, ValueError) as exc:
             self._tell(str(exc))
             return False
@@ -179,6 +197,8 @@ class ArtworkJobs(QObject):
         self._targets = selected
         self.failures = []
         self.count, self.total = 0, len(targets)
+        first = frozenset(self._imported) if mode == 'auto' else frozenset()
+        self._imported.difference_update(first)
 
         def download(fetch, worker):
             last = 0
@@ -190,11 +210,14 @@ class ArtworkJobs(QObject):
                     worker.progress.emit(name, stats.examined, len(targets))
                     last = now
 
-            work = ArtworkPass(directory, options, mode, fetch, saved=worker.saved.emit,
+            work = ArtworkPass(directory, options, mode, fetch, primary=primary, individual=not primary,
+                               saved=worker.saved.emit,
                                cancelled=worker.isInterruptionRequested, progress=report)
             worker.stats = work.count
             worker.failures = work.failures
-            work.run(targets)
+            worker.cover_notes = work.notes
+            worker.fronts_only = primary
+            work.run(targets, other_games=others, first=first)
 
         worker = self.worker = MediaThread(download, self)
         worker.progress.connect(self._progress)
@@ -206,6 +229,28 @@ class ArtworkJobs(QObject):
         worker.start()
         return True
 
+    def start_media(self, task, selected, progress, finished):
+        """Share the Library writer and shutdown guard with a deliberate Media Studio job."""
+        if self.closing or self.worker or self.discovery.busy:
+            raise ValueError('Wait for the current scan or download to finish.')
+        if root(self.config()) != self.directory:
+            raise ValueError('The artwork folder changed. Refresh the Library first.')
+        members = {id(g) for g in self.library.all_games}
+        if any(id(game) not in members or key_for(game) != key for key, game in selected.items()):
+            raise ValueError('The Library changed. Choose your systems again.')
+        self._targets = dict(selected)
+        self.failures = []
+        self.count, self.total = 0, len(selected)
+        worker = self.worker = MediaThread(task, self)
+        worker.progress.connect(progress)
+        worker.saved.connect(self._received)
+        worker.finished.connect(self._finished)
+        worker.finished.connect(finished)
+        self._tell('Checking the media selection…')
+        self.busy_changed.emit(True)
+        worker.start()
+        return worker
+
     def _received(self, key, images, choice):
         if self.sender() is self.worker and not self.closing and not self.discovery.busy:
             game = self._targets.get(key)
@@ -215,6 +260,8 @@ class ArtworkJobs(QObject):
     def _apply(self, game, images, choice):
         personal = tuple(i for i in game.artwork_items if i.source in ('Selected', 'Folder'))
         game.artwork = apply_record(game, personal, images, choice, self.cards)
+        if game.artwork:
+            game.artwork_note = ''
         for row in getattr(game, 'variants', ()):
             if isinstance(row, dict) and row.get('rom') == game.rom:
                 for attr in ('artwork', 'artwork_origin', 'artwork_items', 'artwork_style', 'artwork_choice'):
@@ -256,10 +303,25 @@ class ArtworkJobs(QObject):
 
     def _finished(self):
         thread, self.worker = self.worker, None
-        self._targets = {}
+        if not self.closing and not self.discovery.busy:
+            for key, reason in getattr(thread, 'cover_notes', {}).items():
+                game = self._targets.get(key)
+                if game is not None and not game.artwork and key_for(game) == key:
+                    game.artwork_note = reason
+                    self._redraw(game)
         stats = getattr(thread, 'stats', None)
         self.failures = list(getattr(thread, 'failures', ()))
-        summary = stats.text() if stats else ''
+        summary = stats.text() if stats else (thread.result if isinstance(thread.result, str) else '')
+        if (stats and getattr(thread, 'fronts_only', False) and not thread.problem
+                and not self.closing and not self.discovery.busy and len(self._targets) == stats.examined):
+            # A local hit skips the provider. It is still artwork the user
+            # can see, even when this pass needed no downloads at all.
+            linked = sum(bool(g.artwork) for g in self._targets.values())
+            cards = stats.examined - linked
+            summary = (f'{stats.examined:,} game{"s" if stats.examined != 1 else ""} checked  ·  '
+                       f'{linked:,} with artwork  ·  {cards:,} title card{"s" if cards != 1 else ""}  ·  '
+                       f'{stats.saved:,} new  ·  {stats.errors:,} error{"s" if stats.errors != 1 else ""}')
+        self._targets = {}
         self._tell((thread.problem + '  ' + summary).strip())
         thread.deleteLater()
         self.busy_changed.emit(False)

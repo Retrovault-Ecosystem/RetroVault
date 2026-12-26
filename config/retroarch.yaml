@@ -16,5 +16,8 @@ paths:
 
 # Standalone adapters are opt-in; RVDB compatibility does not imply installation.
 emulation:
+  # Use a verified managed route first. Players for individual systems
+  # remain selectable in Settings and Core Manager.
+  preferred_player: libretro_direct
   snes_backend: retroarch
   snes9x_executable: ""

@@ -10,6 +10,7 @@ from queue import Empty, Queue
 import time
 
 from .core import CoreSession
+from .library_admission import SUPPORTED
 from .library_supervisor import result_record
 from .models import Limits
 from .profiled_protocol import ProfiledTranscript, validate
@@ -145,8 +146,18 @@ def _stream(wire, clock, port, startup_deadline):
             if kind == 'STATE' and pending is None:
                 pending = port.dispatch(fields, data)
                 operation_end = deadline
-            elif (kind == 'INPUT' and fields.keys() == {'buttons'} and not data
+            elif (kind == 'INPUT' and not data and 'buttons' in fields
                   and type(fields['buttons']) is int and 0 <= fields['buttons'] <= 0xffff):
+                if getattr(clock, 'stick_enabled', False):
+                    if fields.keys() != {'buttons', 'stick'}:
+                        raise ValueError('Missing analog controls')
+                    clock.queue_stick(fields['buttons'], fields['stick'])
+                    continue
+                stylus = getattr(clock, 'touch_enabled', False)
+                if fields.keys() != ({'buttons', 'touch'} if stylus else {'buttons'}):
+                    raise ValueError('Unexpected controls for this system')
+                if stylus:
+                    clock.queue_touch(fields['touch'])
                 clock.buttons = fields['buttons']
             else:
                 raise ValueError('Unexpected desktop command or unresolved state operation')
@@ -176,9 +187,8 @@ def play(wire, plan, startup_deadline_ns, *, session_factory=CoreSession):
             not 0 < startup_deadline_ns - time.monotonic_ns() <= _LIMITS.startup_seconds * 1_000_000_000):
         raise TimeoutError('Invalid desktop worker startup deadline')
     transcript = ProfiledTranscript(plan, plan.sha256)
-    if (plan.candidate_sha256 is None or plan.request.platform_id not in
-            ('platform.nintendo.nes', 'platform.nintendo.snes')):
-        raise ValueError('An approved NES or SNES Library edition is required')
+    if plan.candidate_sha256 is None or plan.request.platform_id not in SUPPORTED:
+        raise ValueError('An approved managed Library edition is required')
     kind, fields, data = wire.receive(startup_deadline_ns)
     if kind != 'STARTUP' or fields != {'plan': transcript.plan_sha256} or type(data) is not bytes:
         raise ValueError('Unexpected desktop startup record')

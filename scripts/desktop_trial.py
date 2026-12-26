@@ -9,12 +9,16 @@ if __name__ == '__main__':
 
 from config.paths import data_home
 from services.emulators.managed_desktop import _private_tree
-from services.libretro_runtime.desktop_catalog import PLATFORMS, entry, install_core, verified_core
+from services.libretro_runtime.desktop_catalog import ROUTES, entry, install_core, verified_core
 from services.libretro_runtime.desktop_sandbox import environment
 
 
 def main():
-    platforms = {p.rsplit('.', 1)[-1]: p for p in PLATFORMS}
+    # Keep the original nes and snes selectors, and accept explicit variants
+    # such as genesis@picodrive without changing the user's selected player.
+    platforms = {p.split('.', 2)[-1].replace('.', '-'): p for p in ROUTES}
+    if len(platforms) != len(ROUTES):
+        raise ValueError('Two core profiles share a command-line name.')
     command = argparse.ArgumentParser(description=__doc__)
     sub = command.add_subparsers(dest='command', required=True)
     sub.add_parser('status')

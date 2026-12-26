@@ -19,6 +19,7 @@ from services.settings.service import SettingsService
 
 @pytest.mark.parametrize(('platform', 'label', 'suffix'), [
     (*DIRECT_PLATFORMS[0], '.nes'), (*DIRECT_PLATFORMS[1], '.sfc'), (*DIRECT_PLATFORMS[2], '.md'),
+    (*DIRECT_PLATFORMS[3], '.sms'),
 ])
 def test_normal_play_hands_exact_selected_cartridge_to_managed_runtime(tmp_path, platform, label, suffix):
     data = b'selected verification cartridge'
@@ -146,11 +147,11 @@ def test_settings_preserve_defaults_and_apply_only_explicit_platforms(tmp_path):
     enabled = [platform for platform, _ in DIRECT_PLATFORMS]
     saved = service.save_direct_libretro(enabled).config
     assert all(selected_backend(saved, platform) == DIRECT for platform in enabled)
-    assert selected_backend(saved, 'platform.sega.master.system') == RETROARCH
+    assert selected_backend(saved, 'platform.sega.32x') == RETROARCH
     assert saved['emulation']['snes_backend'] == SNES9X
     assert selected_backend(service.save_direct_libretro([]).config, SNES) == SNES9X
-    with pytest.raises(ValueError, match='distinct NES, SNES or Sega Genesis'):
-        validate_config({'emulation': {'libretro_direct_platforms': ['platform.sega.master.system']}})
+    with pytest.raises(ValueError, match='distinct supported'):
+        validate_config({'emulation': {'libretro_direct_platforms': ['platform.sega.32x']}})
 
 
 def test_state_dialog_keeps_the_original_owner_for_both_actions(monkeypatch):

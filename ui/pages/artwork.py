@@ -60,7 +60,13 @@ class ArtworkDialog(QDialog):
         content.setSpacing(12)
         layout.addWidget(scroll, 1)
 
+        one = _panel(content)
+        self.one_cover = one.parentWidget()
+        one.addWidget(_label('One cover per game', 'SectionTitle'))
+        one.addWidget(_label('Get a matching front cover for each empty card. Keep existing artwork '
+                             'and skip uncertain matches. No extra regions or alternate pictures.'))
         choices = _panel(content)
+        self.extra_pictures = choices.parentWidget()
         self.all_types = _button('Select all', 'Choose every online picture type.', self._select_all)
         self.covers = _button('3D box set', 'Choose the front, back and spine for a rotating box.',
                               lambda: self._select(('front', 'back', 'spine')))
@@ -74,16 +80,16 @@ class ArtworkDialog(QDialog):
                       'the community catalog' if role in ('back', 'spine', 'cart', 'cart_back', 'disc')
                       else 'Libretro')
             check = self.types[role] = _check(ROLES[role], f'Look for {ROLES[role].lower()} from {source}.',
-                                              role in options.roles)
+                                              role == 'front')
             grid.addWidget(check, n//3, n%3)
             check.toggled.connect(self._types_changed)
         self._types_changed()
         choices.addLayout(grid)
-        self.regions = _check('Include alternate regions', 'Get other available regional editions too. '
-                              'This uses more space. Leave it off for one best match.', options.regions)
-        choices.addWidget(self.regions)
+        choices.addWidget(_label('Automatic downloads only fill empty cards with one matching cover. '
+                                 'Extra picture types require a separate selection here.'))
         choices.addWidget(_label('3D box set selects the scans for a rotating box. Open Game info → Artwork '
                                  'to turn it or add your own manuals, full scans, flyers and more.'))
+        self._count()
 
         providers = _panel(content)
         providers.addWidget(_label('Picture sources', 'SectionTitle'))
@@ -104,21 +110,22 @@ class ArtworkDialog(QDialog):
         for key, value in CARDS.items():
             self.card.addItem(value, key)
         self.card.setCurrentIndex(self.card.findData(options.card))
-        self.period = _combo('Check saved pictures for updates')
+        self.period = _combo('Recheck empty cards for a matching front cover')
         for name, days in (('Off', 0), ('Every week', 7), ('Every 30 days', 30), ('Every 90 days', 90)):
             self.period.addItem(name, days)
         self.period.setCurrentIndex(self.period.findData(options.days))
         self.auto = _check('Fill missing artwork after imports and on startup',
-                           'Uses the saved sources and picture types. Existing pictures are skipped.', options.missing)
+                           'Checks new games on every system. Gets one matching front cover per game.', options.missing)
         _row(defaults, _label('Card picture'), self.card)
         defaults.addWidget(self.auto)
-        _row(defaults, _label('Check saved downloads for updates'), self.period)
-        defaults.addWidget(_label('Automatic checks run only while RetroVault is open. Your local pictures stay in place.'))
+        _row(defaults, _label('Recheck missing covers'), self.period)
+        defaults.addWidget(_label('Applies to every system. Your pictures come first. If there’s no exact match, '
+                                  'you’ll see a RetroVault title card until a cover is available.'))
         self.path = _label(str(jobs.directory), 'PakPath')
         self.path.setToolTip(str(jobs.directory))
         defaults.addWidget(self.path)
-        self.save = _button('Save preferences', 'Apply card style and save these types, sources and automatic '
-                            'choices. Automatic downloads apply to the entire Library.', self._save)
+        self.save = _button('Save preferences', 'Save card style, sources and automatic choices. '
+                            'Automatic downloads only check for missing front covers.', self._save)
         defaults.addWidget(self.save)
         if target is not None:
             defaults.parentWidget().hide()
@@ -134,8 +141,8 @@ class ArtworkDialog(QDialog):
         layout.addWidget(self.bar)
         self.find = _button('Find missing', 'Get only missing pictures for the chosen games. Skip existing files.',
                             lambda: self._start('missing'), True)
-        self.refresh = _button('Refresh artwork', 'Check the chosen types again, including saved downloads. '
-                               'Your own pictures stay in place.', lambda: self._start('refresh'))
+        self.refresh = _button('Refresh artwork', 'Recheck the available artwork. Existing covers stay in place.',
+                               lambda: self._start('refresh'))
         self.cancel = _button('Cancel download', 'Keep finished pictures and stop this task.', jobs.cancel)
         self.done = _button('Close', 'Return to the Library. An active download continues in the background.', self.accept)
         _row(layout, self.find, self.refresh, self.cancel, None, self.done)
@@ -179,6 +186,14 @@ class ArtworkDialog(QDialog):
         n = len(self._games())
         self.target_hint.setText(f'{n:,} game' + ('' if n == 1 else 's'))
         self.scope.setToolTip(self.scope.currentText())
+        if hasattr(self, 'extra_pictures'):
+            individual = self.scope.currentData() == 'selected' and n == 1
+            self.extra_pictures.setVisible(individual)
+            self.one_cover.setVisible(not individual)
+            if not individual:
+                # Switching from a single game's editor must never turn its
+                # temporary choices into a system or Library-wide transfer.
+                self._select(('front',))
 
     def _notice(self, text):
         self.status.setText(text)
@@ -205,7 +220,7 @@ class ArtworkDialog(QDialog):
     def _options(self):
         return Options(self.auto.isChecked(), self.period.currentData(),
                        tuple(k for k, b in self.types.items() if b.isChecked()),
-                       self.card.currentData(), self.regions.isChecked(), self.scans.isChecked(),
+                       self.card.currentData(), False, self.scans.isChecked(),
                        self.thumbnails.isChecked())
 
     def _select_all(self):
@@ -223,7 +238,8 @@ class ArtworkDialog(QDialog):
             button.setChecked(k in keys)
 
     def _start(self, mode):
-        self.jobs.start(mode, self._games(), self._options())
+        self.jobs.start(mode, self._games(), self._options(),
+                        individual=self.scope.currentData() == 'selected')
 
     def _save(self):
         if self.target is not None:

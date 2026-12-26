@@ -1,11 +1,13 @@
 from controllers.game_launch_controller import GameLaunchController
-from services.media_paks import CLASSIC, MOVIE_SYSTEMS, display_editions, find_movie, movie_folder
+from services.media_paks import DISPLAY_SYSTEMS, MOVIE_SYSTEMS, display_editions, find_movie, movie_folder
 from ui.widgets.play_setup import SetupNotice
-from services.emulators.play_setup import availability_message
+from services.emulators.play_setup import availability_message, managed_issue
 from ui.widgets.media_preview import MoviePreview
 from ui.library.widgets.game_card import CoverLabel, CoverPreview, short_system
-from services.emulators.models import DIRECT, RETROARCH, SNES9X, STANDALONE_NOTICE, selected_backend
-from services.libretro_runtime.core_profiles import core_profile_for
+from services.emulators.models import DIRECT, RETROARCH, SNES9X, STANDALONE_NOTICE, UNAVAILABLE, selected_backend
+from services.emulators.models import selected_route
+from services.libretro_runtime.core_profiles import profile_for_route
+from services.emulators.core_manager import display_name
 from services.presentation.hardware_state import HardwareRuntimeState
 from PyQt6.QtWidgets import (
     QWidget,
@@ -38,7 +40,7 @@ from services.rvdb import RVDBError
 from ui.library.widgets.presentation_studio import PresentationStudio
 
 
-_MANAGED_SAVE_NOTE = 'In-game saves are separate from RetroArch. Save states are available while playing.'
+_MANAGED_SAVE_NOTE = 'In-game saves are separate for each player. Save states are available while playing.'
 
 
 class _GameDetailsScrollContent(QWidget):
@@ -158,7 +160,8 @@ class _PlayBar(QFrame):
                 self.hint.display("Select a game, then click Play. Game info shows its cover and options.")
             return
         self.title.display(str(game.name))
-        backend = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch', SNES9X: 'Snes9x'}.get(
+        backend = {DIRECT: 'Managed Libretro', RETROARCH: 'RetroArch', SNES9X: 'Snes9x',
+                   UNAVAILABLE: 'No compatible player'}.get(
             details._backend, 'Check emulator settings')
         text = details.launch_status.text()
         if text and text != "Ready when you are.":
@@ -169,6 +172,8 @@ class _PlayBar(QFrame):
 
 class GameDetails(QWidget):
     selection_changed = pyqtSignal(object)
+    core_installed = pyqtSignal()
+    choose_managed = None
     movies_requested = pyqtSignal(object)
     display_requested = pyqtSignal(object)
     artwork_requested = pyqtSignal()
@@ -932,18 +937,22 @@ class GameDetails(QWidget):
     def refresh_backend(self):
         """Refresh the selection after a settings change without disturbing the session."""
         game = self.current_game
-        platform = getattr(game, 'rvdb_platform_id', '')
+        from services.emulators.play_setup import target
+        from services.library.media_sets import media_for
+        platform, _ = target(game)
+        media = media_for(game)
         note = ''
         try:
-            self._backend = (selected_backend(self.launch_controller.config_loader.load(), platform)
-                             if game is not None else RETROARCH)
+            config = self.launch_controller.config_loader.load() if game is not None else {}
+            self._backend = selected_backend(config, platform)
+            self._direct_route = selected_route(config, platform) if self._backend == DIRECT else None
         except (OSError, ValueError) as exc:
             self._backend = None
             note = f'Unable to read emulator settings. {exc}'
 
         direct = self._backend == DIRECT
         if self.play_bar is not None:
-            self.display_button.setVisible(direct and platform in CLASSIC and bool(self.receivers(self.display_requested)))
+            self.display_button.setVisible(direct and platform in DISPLAY_SYSTEMS and bool(self.receivers(self.display_requested)))
             identified = direct and bool(display_editions(game))
             self.display_button.setEnabled(identified)
             self.display_button.setToolTip(
@@ -951,17 +960,36 @@ class GameDetails(QWidget):
                 'Refresh the Library to identify the game file before changing its display.')
         core = getattr(game, 'core', '')
         if direct:
-            profile = core_profile_for(platform)
-            core = profile.library_name
+            profile = profile_for_route(self._direct_route)
+            core = display_name(profile)
             self.launch_button.setText('▶ Play · Managed Libretro')
-            self.launch_button.setToolTip(f'Play with {core} without starting RetroArch')
+            self.launch_button.setToolTip(
+                f'Play with {core} in Managed Libretro. If needed, Play installs the verified core once.')
             note = self._direct_guidance(profile)
         elif self._backend == SNES9X:
             self.launch_button.setText('▶ Play · Snes9x')
             self.launch_button.setToolTip(STANDALONE_NOTICE)
+        elif self._backend == UNAVAILABLE:
+            note = 'No compatible player for this system. Check Core Manager for supported systems.'
+            self.launch_button.setText('▶ Play')
+            self.launch_button.setToolTip(note)
         else:
             self.launch_button.setText('▶ Play')
-            self.launch_button.setToolTip(note or 'Play with RetroArch')
+            if media and self._backend == RETROARCH:
+                if media.problem:
+                    note = media.problem
+                elif media.missing:
+                    note = 'Missing from this set · ' + ', '.join(media.missing)
+                elif not media.system:
+                    note = 'Choose Play to select the system for these files.'
+                elif media.multiple:
+                    note = (f'{media.label} · Opens together. If asked to swap, open '
+                            'Quick Menu → Disc Control. Eject, choose the next disk and insert it.')
+                else:
+                    note = 'Open this game with the compatible disc player.'
+            self.launch_button.setToolTip(
+                (note or 'Play with RetroArch') +
+                '\nIf the recommended core is missing and available to download, Play installs it once.')
 
         if game is not None:
             lines = [f'System: {game.platform}', f'Core: {core}']
@@ -970,15 +998,15 @@ class GameDetails(QWidget):
         self.backend_note.setText(note)
         self.backend_note.setVisible(bool(note))
         # Presentation Studio describes the RetroArch stack. Keep those settings intact.
-        self.presentation_studio.setVisible(not direct)
-        self.presentation_studio.set_game(None if direct else game)
+        self.presentation_studio.setVisible(self._backend == RETROARCH)
+        self.presentation_studio.set_game(game if self._backend == RETROARCH else None)
         self._refresh_launch_button()
 
     def refresh_managed_note(self, checks):
         """Reflect a fresh Settings check without probing the selected core again."""
         platform = getattr(self.current_game, 'rvdb_platform_id', '')
         if self._backend == DIRECT and platform in checks:
-            note = self._direct_guidance(core_profile_for(platform), checks[platform])
+            note = self._direct_guidance(profile_for_route(self._direct_route), checks[platform])
             self.backend_note.setText(note)
             self.backend_note.setVisible(bool(note))
 
@@ -996,11 +1024,13 @@ class GameDetails(QWidget):
         status = getattr(self.launcher, 'managed_libretro_status', None)
         if result is None and callable(status):
             try:
-                result = status(self.current_game.rvdb_platform_id)
+                result = status(self._direct_route)
             except (OSError, RuntimeError, ValueError) as exc:
                 result = (False, str(exc))
         if isinstance(result, tuple) and len(result) == 2 and result[0] is False:
             message = availability_message(str(result[1]))
+            if message.lower().startswith('import the verified local core'):
+                return managed_issue(self._direct_route, *result).help
             return message if 'settings' in message.lower() else f'{message} Check Managed Libretro in Settings.'
         if archived:
             return 'Choose a version if prompted. Each archived version has its own saves.'
@@ -1311,8 +1341,11 @@ class GameDetails(QWidget):
         self._launch_session_active = False
         self._managed_launch = False
         self._stopping_owner = None
-        managed_error = getattr(self.launcher, 'managed_libretro_error', None) if managed else None
-        self._set_launch_status(f'Game session ended. {managed_error}' if managed_error else 'Game session ended.')
+        error = getattr(self.launcher, 'managed_libretro_error' if managed else 'retroarch_error', '')
+        if isinstance(error, str) and error:
+            self._set_launch_status(f'Game session ended. {error}' if managed else error)
+        else:
+            self._set_launch_status('Game session ended.')
         self._refresh_launch_button()
 
 
@@ -1446,8 +1479,46 @@ class GameDetails(QWidget):
             return None
         return variant if self.current_game is game else None
 
+    def _choose_disk_system(self, media):
+        from services.emulators.disk_player import choice_labels
+        labels = choice_labels(media)
+        game = self.current_game
+        name, ok = QInputDialog.getItem(
+            self, 'Choose a system', 'Several systems use this file type. Which one is this game for?',
+            list(labels.values()), 0, False)
+        if ok and self.current_game is game:
+            return next((key for key, label in labels.items() if label == name), None)
+        return None
+
     def launch_game(self):
+        from ui.widgets.core_download import request
+        from ui.library.widgets.disk_setup import prepare_disks
+
         controller = self.launch_controller
+        selection = self.current_game
+
+        def guard(check):
+            def still_selected():
+                if self.current_game is not selection:
+                    raise ValueError('The Library selection changed. Choose Play again.')
+                check()
+            return still_selected
+
+        def acquire(offer, session, check):
+            still_selected = guard(check)
+            self._set_launch_status(f'Setting up {offer.name} for this game…')
+            result = request(self, offer, session, still_selected)
+            if result:
+                still_selected()
+                self.core_installed.emit()
+            return result
+
+        def choose(platform, route, config, check):
+            return self.choose_managed(self, platform, route, config, guard(check))
+
+        def wait_for_disks(work):
+            return prepare_disks(self, work) and self.current_game is selection
+
         for name in ('config', 'core_resolver', 'launcher', 'process_lifecycle',
                      'archive_runtime', 'cheat_service', 'diagnostics'):
             setattr(controller, name, getattr(self, name))
@@ -1460,6 +1531,10 @@ class GameDetails(QWidget):
             warning=lambda title, message: QMessageBox.warning(self, title, message),
             played=self.played_handler,
             presentation_provider=self.presentation_resolver_provider,
+            acquire_core=acquire,
+            choose_managed=choose if self.choose_managed is not None else None,
+            choose_disk_system=self._choose_disk_system,
+            wait_for_disks=wait_for_disks,
         )
         self._managed_launch = self._launch_session_active and self._managed_running()
         if self._managed_launch:
@@ -1559,7 +1634,7 @@ class GameDetails(QWidget):
         managed = process_running and self._managed_running()
         owned = managed and self._managed_running(selected=True)
         stopping = managed and self._stopping()
-        launch_enabled = (bool(getattr(self.current_game, 'rom', '')) and self._backend is not None
+        launch_enabled = (bool(getattr(self.current_game, 'rom', '')) and self._backend not in (None, UNAVAILABLE)
                           and not self._launch_session_active and not process_running)
 
         self.launch_button.setEnabled(launch_enabled)

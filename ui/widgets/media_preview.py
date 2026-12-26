@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout,
 )
 
-from services.media_paks import CLASSIC, THEME_FRAMES, frame_data, frame_dimensions
+from services.media_paks import DISPLAY_SYSTEMS, THEME_FRAMES, frame_data, frame_dimensions
 from ui.themes import PALETTES
 
 
@@ -105,7 +105,7 @@ class Bezel:
 
     @classmethod
     def saved(cls, console, selection):
-        if console in CLASSIC and selection in THEME_FRAMES:
+        if console in DISPLAY_SYSTEMS and selection in THEME_FRAMES:
             frame = cls.__new__(cls)
             frame._prepare(*_skyline(THEME_FRAMES[selection]))
             return frame
@@ -133,14 +133,15 @@ class Bezel:
         return screen.intersected(area)
 
 
-def _sample(painter, rect, frame, *, console='', hint=''):
-    """Fit a 4:3 guide inside the very same aperture used during play."""
+def _sample(painter, rect, frame, *, console='', hint='', portrait=False):
+    """Fit the guide inside the same opening as the game, keeping the cabinet upright."""
     painter.fillRect(rect, Qt.GlobalColor.black)
     screen = frame.paint(painter, rect) if frame is not None else rect
     if screen.isEmpty():
         return
-    width = min(screen.width(), round(screen.height() * 4 / 3))
-    height = min(screen.height(), round(screen.width() * .75))
+    aspect = .75 if portrait else 4 / 3
+    width = min(screen.width(), round(screen.height() * aspect))
+    height = min(screen.height(), round(screen.width() / aspect))
     field = QRect(screen.x() + (screen.width() - width) // 2,
                   screen.y() + (screen.height() - height) // 2, width, height)
     painter.setClipRect(field)
@@ -174,7 +175,10 @@ def _sample(painter, rect, frame, *, console='', hint=''):
     font.setPixelSize(max(12, width // 58))
     font.setBold(False)
     painter.setFont(font)
-    painter.drawText(field.translated(0, height // 15), center, f'{console}   ·   4:3 preview')
+    ratio = '3:4' if portrait else '4:3'
+    painter.drawText(field.translated(0, height // 15), center, f'{console}   ·   {ratio} preview')
+    if painter.fontMetrics().horizontalAdvance(hint) > width - 12:
+        hint = hint.replace('      ·      ', '\n')
     painter.drawText(field.translated(0, height * 2 // 5), center, hint)
     bar = max(4, width // 42)
     for i, tone in enumerate(('#70dfcd', '#60baff', '#b49dfe', '#ff8e97', '#f9bb7d', '#ffdf8e')):
@@ -184,12 +188,13 @@ def _sample(painter, rect, frame, *, console='', hint=''):
 
 class FullScreenPreview(QDialog):
     """A display-only comparison. It has no settings writer or launch authority."""
-    def __init__(self, parent, console, frame):
+    def __init__(self, parent, console, frame, *, portrait=False):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowTitle(f'{console} full-screen preview')
         self.console, self.frame = console, frame
+        self.portrait = portrait
         self.show_frame = frame is not None
         self._describe()
 
@@ -203,7 +208,7 @@ class FullScreenPreview(QDialog):
     def paintEvent(self, event):
         with QPainter(self) as painter:
             _sample(painter, self.rect(), self.frame if self.show_frame else None,
-                    console=self.console, hint=self.hint)
+                    console=self.console, hint=self.hint, portrait=self.portrait)
 
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
@@ -225,12 +230,17 @@ class FramePreview(QFrame):
     def __init__(self):
         super().__init__()
         self.frame = None
+        self.portrait = False
         self.setMinimumHeight(175)
         self.setAccessibleName('Preview of the frame around a sample screen')
 
+    def set_portrait(self, enabled):
+        self.portrait = enabled
+        self.update()
+
     def paintEvent(self, event):
         with QPainter(self) as p:
-            _sample(p, self.rect(), self.frame)
+            _sample(p, self.rect(), self.frame, portrait=self.portrait)
 
 
 class MoviePreview(QDialog):

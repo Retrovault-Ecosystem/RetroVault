@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QApplication, QAbstractScrollArea
 from services.artwork.collection import CARDS, ROLES, Options, card_styles
 from services.artwork.service import ArtworkService
 from services.library.models import Game
-from services.media_paks import (NES, SNES, MOVIE_SYSTEMS, media_config, movie_override, movie_folder,
+from services.media_paks import (NES, SNES, DISPLAY_SYSTEMS, MOVIE_SYSTEMS, media_config, movie_override, movie_folder,
                                  game_display, frame_id, start_fullscreen, theme_id)
 from ui.library.widgets.artwork_viewer import StudioGallery
 from ui.library.widgets.game_edition_launcher import GameEditionLauncher
@@ -371,7 +371,8 @@ def test_targeted_artwork_requests_cannot_expand_and_never_start_on_open(home, m
 
 def test_video_links_and_previews_for_another_library_system_do_not_move_files(home, tmp_path, monkeypatch):
     from ui.library.widgets import studio_editors
-    assert len(MOVIE_SYSTEMS) == 26
+    assert len([key for key in MOVIE_SYSTEMS if key.startswith('platform.')]) == 26
+    assert set(DISPLAY_SYSTEMS) <= set(MOVIE_SYSTEMS)
     key = 'platform.atari.7800'
     select(home.media.movies.console, key)
     assert home.media.movies.collection_note.isHidden() and home.media.movies.link.isHidden()
@@ -591,7 +592,8 @@ def test_in_place_change_cannot_redirect_display_or_movie_choice(home, tmp_path)
 def test_tv_adjustments_reuse_existing_scope_limits_and_defaults(home, monkeypatch):
     from services.presentation.launch_resolver import LaunchPresentationResolver
     from services.presentation.models import LaunchPresentation, PresentationProfile
-    home.prefs.writer.update({'emulation': {'libretro_direct_platforms': []}})
+    home.prefs.writer.update({'emulation': {'libretro_direct_platforms': [], 'preferred_player': 'retroarch'},
+                              'retroarch': {'executable': '/usr/bin/true'}})
     resolver = LaunchPresentationResolver()
     decision = LaunchPresentation(PresentationProfile(), PresentationProfile(), authority='production package',
                                   package=SimpleNamespace())
@@ -625,3 +627,67 @@ def test_tv_adjustments_reuse_existing_scope_limits_and_defaults(home, monkeypat
     dlg.select('overlay')
     dlg.select('shader')
     assert not hasattr(dlg.panel, 'tuning_panel')
+
+
+@pytest.mark.parametrize('platform, player', [('platform.arcade', 'mame'), ('libretro.snk.neo.geo', 'fbneo')])
+def test_media_studio_opens_system_bezel_as_preview_from_a_game(home, platform, player):
+    game = Game('Cabinet', 'Arcade', 1993, 'Puzzle', player, rom='/mock/example.zip',
+                local_file_id='local-file:example', rvdb_platform_id=platform)
+    home.lib.set_games([game])
+    home.lib.grid._pick(game)
+    before = home.prefs.config()
+    home.media.bezels.console.setCurrentIndex(home.media.bezels.console.findData(platform))
+    dlg = home.hub.open(game)
+    settle()
+    assert dlg.section == 'frame' and dlg.picker.key == 'game'
+    assert dlg.panel.preview.frame and not dlg.panel.mode.isEnabled()
+    assert dlg.panel.apply.isHidden()
+    dlg.panel.edit_system.click()
+    settle()
+    assert dlg.picker.key == 'system' and dlg.picker.platform == platform
+    assert dlg.panel.mode.isEnabled() and dlg.panel.mode.currentData() == 'classic'
+    select(dlg.panel.mode, '')
+    assert home.prefs.config() == before
+    dlg.panel.apply.click()
+    assert frame_id(home.prefs.config(), platform) == ''
+    assert home.media.bezels.mode.currentData() == ''
+    assert 'game_display' not in media_config(home.prefs.config())
+    select(dlg.panel.mode, 'classic')
+    dlg.panel.apply.click()
+    assert home.media.bezels.mode.currentData() == 'classic'
+
+
+def test_neo_geo_play_pins_the_arcade_set_and_rejects_a_changed_file(home, tmp_path):
+    from services.emulators.models import NEO_GEO
+    from services.library.scanner import RomScanner
+    from ui.library.widgets.studio_targets import TargetPicker, file_key
+    from zipfile import ZipFile
+
+    cartridge = tmp_path / 'NeoGeo' / 'mslug.zip'
+    cartridge.parent.mkdir()
+    with ZipFile(cartridge, 'x') as zipfile:
+        zipfile.writestr('201-p1.p1', b'inert')
+    game, = RomScanner().scan(SimpleNamespace(name='Arcade', path=str(cartridge.parent)))
+    game.local_file_id = 'local-file:mslug'
+    assert game.rvdb_platform_id == NEO_GEO
+    home.lib.set_games([game])
+    home.lib.grid._pick(game)
+    home.prefs.show_studio_before_play(True)
+    home.jobs.set_card_style(NEO_GEO, '3d')
+    assert card_styles(home.prefs.config())[NEO_GEO] == '3d'
+    accepted = []
+
+    def play():
+        dialog = home.hub.dialog
+        accepted.append((dialog.picker.platform, file_key(dialog.picker.target())))
+        dialog.done_button.click()
+    QTimer.singleShot(0, play)
+    selection = home.lib.details._choose_for_play()
+    assert accepted == [(NEO_GEO, file_key(game))]
+    assert file_key(selection) == (game.local_file_id, str(cartridge))
+    with pytest.raises(ValueError, match='edition changed'):
+        TargetPicker([game], game, playing=dict(local_file_id='wrong', rom=game.rom))
+    unknown = copy(game)
+    unknown.rvdb_platform_id = ''
+    with pytest.raises(ValueError, match='identify the system'):
+        TargetPicker([unknown], unknown, playing=unknown)

@@ -1316,6 +1316,10 @@ class GalleryView(QWidget):
                        f'Import complete: {discovered.discovered_count} discovered; '
                        f'{result["added_count"]} added; {result["skipped_count"]} skipped; '
                        f'{discovered.duplicate_count} duplicate paths.')
+            decision = result.get('import_decision')
+            if decision is not None:
+                summary = (f'Imported {decision.selected:,} of {decision.offered:,} available versions. '
+                           f'{decision.existing:,} already in your Library.')
             self.toolbar.refresh_status.setText(summary + result.get('warning', ''))
         except Exception as exc:
             self._discovery_failed(f'Library saved, but dependent views could not refresh: {exc}. Retry Refresh.')

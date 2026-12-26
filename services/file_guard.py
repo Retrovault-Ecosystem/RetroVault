@@ -19,6 +19,7 @@ import stat
 _DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
 _ANY = object()
+_INSTALL_PROFILE = None
 NOREPLACE, EXCHANGE = 1, 2
 
 
@@ -81,13 +82,47 @@ def _open_dir(parent, name, flags, create=False, exclusive=False):
         raise
 
 
+@contextmanager
+def installer_profile(fd):
+    """Bind only the isolated installer's private HOME to its inherited directory.
+
+    The regular application never enables this. No pathname supplied by an
+    environment variable is interpreted as authority to follow a proc link.
+    """
+    global _INSTALL_PROFILE
+    if type(fd) is not int or fd < 3 or _INSTALL_PROFILE is not None:
+        raise Changed('Invalid installer profile descriptor')
+    root = Path(f'/proc/self/fd/{fd}')
+    info = os.fstat(fd)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or os.environ.get('HOME') != str(root)):
+        raise Changed('Expected the pinned private installer profile')
+    _INSTALL_PROFILE = root, fd, inode(info)
+    try:
+        yield
+    finally:
+        _INSTALL_PROFILE = None
+
+
 def _walk(path, create=False):
     if path.anchor != '/' or '..' in path.parts:
         raise ValueError('Expected an unambiguous absolute local path')
-    fd = os.open('/', _DIR | (os.O_PATH if path.name else os.O_RDONLY))
+    anchor = _INSTALL_PROFILE
+    if anchor is not None and path.is_relative_to(anchor[0]):
+        root, parent, expected = anchor
+        parts = path.relative_to(root).parts
+        # Open beneath the descriptor itself. Never traverse /proc/self or
+        # re-resolve the installer's on-disk name, even after a rename.
+        fd = os.open('.', _DIR | os.O_RDONLY, dir_fd=parent)
+        if inode(os.fstat(fd)) != expected:
+            os.close(fd)
+            raise Changed('Installer profile was replaced')
+    else:
+        parts = path.parts[1:]
+        fd = os.open('/', _DIR | (os.O_PATH if parts else os.O_RDONLY))
     try:
-        for i, part in enumerate(path.parts[1:], 1):
-            flags = os.O_RDONLY if i == len(path.parts) - 1 else os.O_PATH
+        for i, part in enumerate(parts, 1):
+            flags = os.O_RDONLY if i == len(parts) else os.O_PATH
             child = _open_dir(fd, part, flags, create)
             os.close(fd)
             fd = child

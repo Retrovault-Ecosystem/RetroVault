@@ -52,12 +52,18 @@ class LibraryController:
     ):
 
         self._require_library()
+        # Non-interactive callers cannot override a choice made in Add games.
+        options = {}
+        if isinstance(self.bulk_importer, BulkImporter) and isinstance(self.import_source_store, ImportSourceStore):
+            from services.library.source_manager import rom_choices
+            options['rom_choices'] = rom_choices(self.import_source_store.loader.load())
         discovered = (
             self.bulk_importer
             .import_directory(
                 directory,
                 source_id=source_id,
                 source_name=source_name,
+                **options,
             )
         )
 

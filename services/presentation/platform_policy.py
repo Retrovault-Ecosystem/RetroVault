@@ -218,6 +218,15 @@ class PlatformPresentationPolicy:
 # Library is declared here. Unsupported/unknown canonical platforms
 # remain explicit canonical identities without an invented core.
 PLATFORM_CORE_COMPATIBILITY = {
+    # These choices only map a Library platform to a core. They confer no
+    # presentation geometry, installation status or runtime qualification.
+    "platform.atari.2600": ("stella2014",),
+    "platform.atari.5200": ("a5200",),
+    "platform.atari.7800": ("prosystem",),
+    "platform.atari.lynx": ("handy",),
+    "platform.nintendo.game.boy": ("gambatte",),
+    "platform.nintendo.game.boy.color": ("gambatte",),
+    "platform.nintendo.game.boy.advance": ("mgba",),
     "platform.arcade": (
         "mame",
     ),
@@ -432,6 +441,8 @@ class PlatformPresentationPolicyRegistry:
     def compatible_core_identities(
         cls,
         platform_id,
+        *,
+        include_set_specific=False,
     ):
         """
         Return canonical normalized core identities known to be
@@ -455,12 +466,17 @@ class PlatformPresentationPolicyRegistry:
         ):
             return ()
 
-        return tuple(
+        cores = tuple(
             PLATFORM_CORE_COMPATIBILITY.get(
                 platform_id,
                 (),
             )
         )
+        # FBNeo is an explicit set-specific route, never the default for
+        # arbitrary arcade games. The launch boundary checks the actual ZIP.
+        if include_set_specific and platform_id == 'platform.arcade' and cores == ('mame',):
+            return cores + ('fbneo',)
+        return cores
 
     @classmethod
     def is_core_compatible(

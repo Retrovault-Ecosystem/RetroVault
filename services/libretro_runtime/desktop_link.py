@@ -13,7 +13,7 @@ import struct
 from .core_acquisition import PinnedCoreArtifact
 from .core_profiles import CoreBuildPin, core_profile_for
 from .launch_boundary import hex_digest
-from .library_admission import CartridgeTemplate, LibraryTicket, MAX_TEMPLATE, canonical, document
+from .library_admission import CartridgeTemplate, LibraryTicket, MAX_TEMPLATE, SUPPORTED, canonical, document
 from .library_stream import LibraryStream, remaining
 from .models import Limits
 
@@ -21,7 +21,6 @@ from .models import Limits
 _HEADER = struct.Struct('!I')
 _CREDENTIALS = struct.Struct('3i')
 _CAP = MAX_TEMPLATE + 4096
-_PLATFORMS = ('platform.nintendo.nes', 'platform.nintendo.snes')
 
 
 def peer_credentials(connection):
@@ -66,7 +65,7 @@ def send(connection, record, deadline, payload=None):
 
 
 def platform_profile(platform):
-    if platform not in _PLATFORMS:
+    if platform not in SUPPORTED:
         raise ValueError('The managed Libretro runtime is unavailable for this console.')
     return core_profile_for(platform)
 

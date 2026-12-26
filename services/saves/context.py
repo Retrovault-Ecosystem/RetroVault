@@ -5,7 +5,7 @@ from pathlib import Path
 
 from config.paths import data_home
 from services import file_guard as guard
-from services.emulators.models import DIRECT, SNES9X, executable_path, selected_backend
+from services.emulators.models import DIRECT, SNES9X, UNAVAILABLE, executable_path, selected_backend
 from services.retroarch.core_resolver import CoreResolver
 from services.saves.policy import SavePolicy
 from services.saves.recovery import SaveTarget
@@ -54,6 +54,8 @@ def save_context(game, config, policy=None):
     if rom.suffix.lower() not in ('.nes', '.sfc', '.smc', '.md', '.gen', '.bin', '.sms') or not rom.is_file():
         raise ValueError('Save management currently requires an existing loose cartridge file.')
     backend = selected_backend(config, getattr(game, 'rvdb_platform_id', ''))
+    if backend == UNAVAILABLE:
+        raise ValueError('Save management requires a compatible player for this system.')
     if backend == DIRECT:
         raise ValueError('Use the running managed Libretro session to save or restore emulator states.')
     if backend == SNES9X:

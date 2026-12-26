@@ -262,7 +262,7 @@ def test_game_details_exposes_presentation_studio():
     )
 
 
-def test_game_details_show_game_refreshes_presentation_studio():
+def test_game_details_show_game_refreshes_presentation_studio(retroarch_profile):
     from ui.library.details.game_details import (
         GameDetails,
     )
@@ -348,7 +348,7 @@ def test_game_details_presentation_studio_receives_presentation_store():
     )
 
 
-def test_game_details_presentation_studio_receives_resolver_and_store_together():
+def test_game_details_presentation_studio_receives_resolver_and_store_together(retroarch_profile):
     _app()
 
     profile = PresentationProfile(

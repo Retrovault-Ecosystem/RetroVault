@@ -39,78 +39,69 @@ class ImportSourceStore:
             .get("sources", [])
         )
 
-    def persist_directory(
-        self,
-        directory,
-        *,
-        source_id="bulk-import",
-        source_name="Bulk Import",
-    ):
-        canonical = _canonical_path(
-            directory
-        )
-
-        sources = self.sources()
-
-        for source in sources:
+    def persist_directory(self, directory, *, source_id="bulk-import",
+                          source_name="Bulk Import", changes=(), expected_sources=None):
+        """Publish folder and import choices together, preserving unrelated settings."""
+        canonical = _canonical_path(directory)
+        original = self.sources()
+        if expected_sources is not None and original != expected_sources:
+            raise ValueError('The game folders changed. Add the folder again.')
+        sources = [dict(item) for item in original]
+        source = None
+        for item in sources:
             try:
-                existing = _canonical_path(
-                    source.get("path", "")
-                )
+                existing = _canonical_path(item['path'])
             except (OSError, RuntimeError):
-                existing = str(
-                    source.get("path", "")
-                )
-
+                existing = item['path']
             if existing == canonical:
-                return {
-                    "added": False,
-                    "source": source,
-                    "sources": tuple(sources),
-                }
+                source = item
+                break
+        added = source is None
+        if added:
+            ids = {item['id'] for item in sources}
+            candidate, suffix = str(source_id), 2
+            while candidate in ids:
+                candidate = f'{source_id}-{suffix}'
+                suffix += 1
+            source = dict(id=candidate, name=str(source_name), enabled=True,
+                          type='local', path=canonical)
+            sources.append(source)
+        if changes:
+            root = Path(canonical)
+            if any(not Path(path).is_relative_to(root) for path, _ in changes):
+                raise ValueError('A selected file points outside the game folder.')
+            # An overlapping parent must not re-add a skipped game on Refresh.
+            # Keep decisions with their folders so removal and relocation are safe.
+            for item in sources:
+                base = Path(item['path']).expanduser().resolve()
+                if not (root.is_relative_to(base) or base.is_relative_to(root)):
+                    continue
+                rules = dict(item.get('rom_choices', {}))
+                for path, members in changes:
+                    if not Path(path).is_relative_to(base):
+                        continue
+                    relative = str(Path(path).relative_to(base))
+                    if members is None:
+                        rules.pop(relative, None)
+                    else:
+                        rules[relative] = list(members)
+                if rules:
+                    item['rom_choices'] = rules
+                else:
+                    item.pop('rom_choices', None)
+        if sources != original:
+            update = {'library': {'sources': sources}}
+            if expected_sources is None:
+                self.writer.update(update)
+            else:
+                defaults = self.loader._load_defaults().get('library', {}).get('sources', [])
 
-        existing_ids = {
-            str(
-                source.get("id", "")
-            )
-            for source in sources
-        }
+                def unchanged(current):
+                    if current.get('library', {}).get('sources', defaults) != expected_sources:
+                        raise ValueError('The game folders changed. Add the folder again.')
 
-        candidate = str(source_id)
-        suffix = 2
-
-        while candidate in existing_ids:
-            candidate = (
-                f"{source_id}-{suffix}"
-            )
-            suffix += 1
-
-        source = {
-            "id": candidate,
-            "name": str(source_name),
-            "enabled": True,
-            "type": "local",
-            "path": canonical,
-        }
-
-        sources.append(
-            source
-        )
-
-        self.writer.update(
-            {
-                "library": {
-                    "sources": sources,
-                }
-            }
-        )
-
-        return {
-            "added": True,
-            "source": source,
-            "sources": tuple(sources),
-        }
-
+                self.writer.update(update, check_current=unchanged)
+        return {'added': added, 'source': source, 'sources': tuple(sources)}
 
     def rename_source(
         self,

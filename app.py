@@ -28,7 +28,7 @@ def main(*, managed_libretro=None, desktop_trial=False):
     # Match each window to its own application-menu entry on Wayland.
     app.setDesktopFileName('retrovault-trial' if desktop_trial else 'retrovault')
     # Only the trial reads its separate console opt-ins. The regular app
-    # continues to select backends from runtime.json, defaulting to RetroArch.
+    # prefers managed cores while retaining explicit player choices.
     ConfigLoader.desktop_trial = desktop_trial
     report = check_startup()
     if report.errors:

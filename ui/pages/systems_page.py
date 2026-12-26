@@ -42,10 +42,12 @@ class SystemsPage(QWidget):
         recent_provider=None,
         *,
         families=None,
+        has_retroarch=True,
     ):
         super().__init__()
 
         self.service = service
+        self.has_retroarch = has_retroarch
         self.families = families
         self._local_platforms = {}
         self._library_ids = set()
@@ -314,6 +316,8 @@ class SystemsPage(QWidget):
             ('Cores in RetroVault’s catalog', self.cores_value),
             ('Other emulators', self.emulators_value), ('Launchers', self.frontends_value),
         ):
+            if value is self.retroarch_value and not self.has_retroarch:
+                continue
             title = self._relationship_label(name)
             self.field_labels[value] = title
             title.setWordWrap(True)

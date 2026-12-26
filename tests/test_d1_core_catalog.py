@@ -72,6 +72,8 @@ def test_unavailable_or_stale_offer_does_not_open_transfer(tmp_path, offer):
 def test_catalog_rejects_unreviewed_platform_and_unapproved_source_commit():
     approved = build_for(NES)
     with pytest.raises(ValueError, match='No direct candidate policy'):
+        OptionalCoreCatalog({'platform.nintendo.unsupported': approved})
+    with pytest.raises(ValueError, match='artifact or build identity'):
         OptionalCoreCatalog({'platform.nintendo.n64': approved})
     with pytest.raises(ValueError, match='artifact or build identity'):
         OptionalCoreCatalog({NES: replace(approved, source_commit='0' * 40)})

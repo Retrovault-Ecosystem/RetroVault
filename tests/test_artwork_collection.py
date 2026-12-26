@@ -10,7 +10,7 @@ from PyQt6.QtCore import QBuffer, QIODevice
 from PyQt6.QtGui import QColor, QImage
 
 from services.artwork.catalog import (API, CATALOG, RAW, SCANS, Catalog, CatalogError, Index,
-                                      Stopped, Target, title_key, tree)
+                                      MissingMedia, Stopped, Target, title_key, tree)
 from services.artwork.collection import (Album, BOXES, LIBRETRO, Image, Options, face_set,
                                          key_for, image_type)
 from services.artwork.download import ArtworkPass
@@ -73,8 +73,12 @@ def profile(tmp_path, monkeypatch):
         raw = json.dumps(value).encode() if isinstance(value, dict) else value
         return raw, '"revision1"'
 
+    current = game()
+    path = tmp_path / Path(current.rom).name
+    path.write_bytes(b'offline game fixture')
+    current.rom = str(path)
     return SimpleNamespace(folder=tmp_path / 'pictures', rows=rows, calls=calls, fetch=fetch,
-                           game=game(), options=Options(missing=True, thumbnails=False))
+                           game=current, options=Options(missing=True, thumbnails=False))
 
 
 def job(p, mode='auto', *, games=None, now=1000000, **kw):
@@ -94,7 +98,7 @@ def test_local_first_automatic_only_after_opt_in_and_fresh_process(profile):
     assert job(p, games=[p.game, p.game]).saved == 1
     assert p.calls[-1] == (SCANS + ONE, '')
     p.calls.clear()
-    p.game = game()
+    p.game = replace(game(), rom=p.game.rom)
     saved = Path(show(p))
     assert saved.read_bytes() == p.rows[SCANS + ONE]
     assert job(p).saved == 0 and not p.calls
@@ -129,7 +133,7 @@ def test_typed_folder_never_uses_back_as_front_and_local_precedes_download(profi
 
 def test_alternatives_and_regional_faces(profile):
     p = profile
-    assert job(p, roles=('front', 'back'), regions=True).saved == 3
+    assert job(p, 'missing', roles=('front', 'back'), regions=True).saved == 3
     assert Path(show(p, '3d')).read_bytes() == picture() and p.game.artwork_style == '3d'
     pictures = p.game.artwork_items
     assert face_set(pictures)['back'].path.endswith('.png')
@@ -141,6 +145,87 @@ def test_alternatives_and_regional_faces(profile):
     p.rows[SCANS + TWO] = picture('red')
     assert job(p, 'refresh', regions=True).saved == 1
     assert show(p) == eu.path and Path(eu.path).read_bytes() == picture('yellow', 'jpg')
+
+
+def test_explicit_faces_cannot_bypass_the_front_claim_or_replace_an_existing_face(profile):
+    p = profile
+    target = Target.from_game(p.game)
+    selected = replace(p.options, roles=('back', 'front', 'front'), regions=True)
+
+    def choose():
+        return ArtworkPass(p.folder, selected, 'refresh', p.fetch, individual=True).run([target])
+
+    # Simulated change of provider picture after a failed transfer. Even
+    # the individual box editor must not switch to the other front.
+    p.rows[SCANS + ONE] = ValueError('bad scan')
+    assert choose().errors == 1
+    assert [u for u, _ in p.calls if u.startswith(SCANS)] == [SCANS + ONE]
+    p.calls.clear()
+    p.rows[COVERS]['moonrun'][0][2] = [['North America', TWO]]
+    p.rows[CATALOG + 'manifest.json']['version'] = '2026-02-01'
+    assert choose().errors == 1
+    assert any(u == COVERS for u, _ in p.calls)
+    assert not any(u.startswith(SCANS) for u, _ in p.calls)
+    p.rows[COVERS]['moonrun'][0][2] = [['North America', ONE]]
+    p.rows[CATALOG + 'manifest.json']['version'] = '2026-03-01'
+    p.rows[SCANS + ONE] = picture()
+    assert choose().saved == 2
+    assert [u for u, _ in p.calls if u.startswith(SCANS)] == [SCANS + ONE, SCANS + THREE]
+    p.calls.clear()
+    assert choose().saved == 0 and not p.calls
+    assert len(Album(p.folder).read(target.key).pictures) == 2
+    with pytest.raises(ValueError, match='one game'):
+        ArtworkPass(p.folder, selected, 'missing', p.fetch, individual=True).run([target, target])
+
+
+def test_old_automatic_choices_only_request_one_matching_front(profile):
+    p = profile
+    old = dict(roles=('front', 'back', 'cart', 'play'), regions=True)
+    other = game('Moon Run (Europe)', key='european')
+    assert job(p, games=[p.game, other], **old).skipped == 2 and not p.calls
+    assert job(p, missing=False, days=30, **old).saved == 1
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + ONE]
+    p.calls.clear()
+    assert job(p, now=9_000_000, **old).saved == 0 and not p.calls
+
+
+def test_primary_lookup_without_catalog_skips_revision_pictures_and_ties(profile):
+    from services.artwork.catalog import find_png
+    p = profile
+    target = replace(Target.from_game(p.game), stem='Moon Run (USA) (Rev 2)')
+    index = {key.casefold(): [(key + '.png', SHA, 100)] for key in [target.stem, 'Moon Run (USA)']}
+    result, = find_png(index, target, 'front', LIBRETRO, RAW, exact=True)
+    assert 'Rev' not in result.url and 'USA' in result.url
+    p.rows[COVERS]['moonrun'][0][2].append(['North America', THREE])
+    assert job(p).unavailable == 1 and not any(u.startswith(SCANS) for u, _ in p.calls)
+
+
+def test_without_catalog_failed_front_rejects_alternate_even_on_a_second_import(profile):
+    p = profile
+    p.rows[SCANS + ONE] = b'broken'
+    assert job(p).errors == 1
+    p.calls.clear()
+    p.game = replace(p.game, local_file_id='second-copy')
+    p.rows[COVERS]['moonrun'][0][2] = [['North America', THREE]]
+    p.rows[CATALOG + 'manifest.json']['version'] = '2026-04-01'
+    engine = ArtworkPass(p.folder, p.options, 'refresh', p.fetch, primary=True)
+    assert not engine.run([Target.from_game(p.game)]).saved
+    assert not any(url.startswith(SCANS) for url, _ in p.calls)
+    assert not show(p)
+
+
+def test_missing_picture_is_not_replaced_by_another_scan(profile):
+    p = profile
+    assert job(p).saved == 1
+    original = Album(p.folder).read(key_for(p.game))
+    Path(show(p)).unlink()
+    p.calls.clear()
+    p.rows[COVERS]['moonrun'][0][2] = [['North America', THREE]]
+    p.rows[CATALOG + 'manifest.json']['version'] = '2026-02-01'
+    engine = ArtworkPass(p.folder, p.options, 'refresh', p.fetch, primary=True)
+    assert engine.run([Target.from_game(p.game)]).saved == 0
+    assert not any(url.startswith(SCANS) for url, _ in p.calls)
+    assert original.pictures == Album(p.folder).read(key_for(p.game)).pictures
 
 
 def test_manual_alternatives_are_independent_of_user_files_and_foreign_apps(profile):
@@ -167,7 +252,8 @@ def test_explicit_refresh_and_optional_updates_use_validation_and_keep_last_good
     p.calls.clear()
     assert job(p, days=7, now=1000001).saved == 0 and not p.calls
     p.rows[SCANS + ONE] = None
-    assert job(p, days=7, now=2000000, missing=False).unchanged == 1
+    assert job(p, days=7, now=2000000, missing=False).skipped == 1 and not p.calls
+    assert job(p, 'refresh', now=2000000, missing=False).unchanged == 1
     assert p.calls[-1] == (SCANS + ONE, '"revision1"')
     p.rows[SCANS + ONE] = picture('red')[:-16]
     assert job(p, 'refresh').errors == 1
@@ -183,9 +269,9 @@ def test_libretro_scoped_name_hash_verification_and_cache(profile):
     p.options = Options(scans=False, roles=('play',), missing=True)
     url = next(k for k in p.rows if k.startswith(RAW + REPO))
     good, p.rows[url] = p.rows[url], picture('red')
-    assert job(p).errors == 1 and not show(p)
+    assert job(p, 'missing').errors == 1 and not show(p)
     p.rows[url] = good
-    assert job(p).saved == 1 and Path(show(p, 'play')).read_bytes() == good
+    assert job(p, 'missing').saved == 1 and Path(show(p, 'play')).read_bytes() == good
     p.calls.clear()
     assert job(p, 'refresh').unchanged == 1
     assert p.calls == [(API + REPO + 'git/trees/master', '')]
@@ -232,7 +318,7 @@ def test_partial_download_and_cancellation_do_not_publish_a_false_complete_recor
     p = profile
     p.rows[SCANS + THREE] = Stopped('offline')
     with pytest.raises(Stopped):
-        job(p, roles=('front', 'back'))
+        job(p, 'missing', roles=('front', 'back'))
     assert Path(show(p)).read_bytes() == picture()
     assert set(Album(p.folder).read(key_for(p.game)).checked) == {'front'}
     cancelled = ArtworkPass(p.folder, p.options, 'refresh', p.fetch, cancelled=lambda: True)
@@ -280,15 +366,14 @@ def settle(app, condition=lambda: True):
 
 
 @pytest.fixture
-def desktop(profile, monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication
+def desktop(profile, monkeypatch, tmp_path, artwork_app):
     from ui.widgets.media_download import Fetch
     from config import ConfigWriter
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
     monkeypatch.setattr(Fetch, '__call__', lambda self, *args: profile.fetch(*args))
-    app = QApplication.instance() or QApplication([])
+    app = artwork_app
     from ui.main_window import MainWindow
     ConfigWriter().update({'library': {'sources': []}, 'paths': {'artwork': {'directory': str(profile.folder)}}})
     windows = []
@@ -365,8 +450,17 @@ def test_individual_system_and_all_refresh_are_scoped(desktop, profile):
             assert items[0].artwork and not items[1].artwork
     assert items[0].artwork != items[1].artwork and not items[2].artwork
     assert not Options.read(ui.jobs.config()).missing
+    assert dialog.one_cover.isVisible() and not dialog.all_types.isVisible()
+    dialog.scope.setCurrentIndex(dialog.scope.findData('selected'))
+    assert dialog.covers.isVisible() and not dialog.one_cover.isVisible()
     dialog.covers.click()
     assert dialog._options().roles == ('front', 'back', 'spine')
+    dialog.all_types.click()
+    assert dialog.all_types.text() == 'Clear all' and len(dialog._options().roles) == 9
+    dialog.all_types.click()
+    assert not dialog._options().roles
+    dialog.scope.setCurrentIndex(dialog.scope.findData(NES))
+    assert dialog.one_cover.isVisible() and dialog._options().roles == ('front',)
     dialog.card.setCurrentIndex(dialog.card.findData('3d'))
     dialog.period.setCurrentIndex(dialog.period.findData(30))
     dialog.save.click()
@@ -380,7 +474,7 @@ def test_viewer_rotates_real_faces_and_remembers_the_selected_region(desktop, pr
     from PyQt6.QtTest import QTest
     from ui.library.widgets.game_card import CoverPreview
     p, ui = profile, desktop
-    job(p, roles=('front', 'back'), regions=True)
+    job(p, 'missing', roles=('front', 'back'), regions=True)
     p.game.artwork = show(p, '3d')
     ui.library.set_games([p.game])
     ui.library.grid._pick(p.game)
@@ -457,14 +551,15 @@ def test_missing_alternates_expand_once_and_repair_a_deleted_face(profile):
     assert job(p, 'missing', regions=True).saved == 0 and not p.calls
     other, = [i for i in p.game.artwork_items if i.region == 'Europe']
     Path(other.path).unlink()
-    assert job(p, regions=True).saved == 1 and show(p) == original
+    assert job(p, regions=True).saved == 0 and not p.calls
+    assert job(p, 'missing', regions=True).saved == 1 and show(p) == original
     assert p.calls == [(SCANS + TWO, '')] and Path(other.path).is_file()
 
 
 def test_two_scans_for_a_single_region_and_mixed_unmarked_faces(profile):
     p = profile
     p.rows[COVERS]['moonrun'][0][2][0][0] = 'North America'
-    assert job(p, regions=True).saved == 2 and show(p)
+    assert job(p, 'missing', regions=True).saved == 2 and show(p)
     assert len(p.game.artwork_items) == 2
     folder = Image('front', '/file.png')
     back = Image('back', 'a', BOXES, 'Europe')
@@ -527,11 +622,9 @@ def test_library_toolbar_download_then_update_visible_missing_filter(desktop, pr
     settle(ui.app)
     popup = ui.window.findChild(ArtworkDialog)
     assert popup.isVisible() and popup.scope.currentData() == 'all'
-    popup.all_types.click()
-    assert popup.all_types.text() == 'Clear all' and len(popup._options().roles) == 9
-    popup.all_types.click()
-    assert not popup._options().roles and not p.calls
-    popup.types['front'].click()
+    assert not popup.all_types.isVisible() and not popup.covers.isVisible()
+    assert popup.one_cover.isVisible() and popup._options().roles == ('front',)
+    assert not p.calls
     popup.find.click()
     popup.close()
     finder = ui.window.finder
@@ -541,3 +634,263 @@ def test_library_toolbar_download_then_update_visible_missing_filter(desktop, pr
     assert not finder.results.model().rowCount() and not finder.inspect.isEnabled()
     assert ui.library.toolbar.artwork_button.text() == 'Artwork…'
     finder.close()
+
+
+def test_neo_geo_added_after_another_system_gets_its_own_front_and_reuses_it(desktop, profile, tmp_path):
+    from zipfile import ZipFile
+    from services.emulators.models import NEO_GEO
+
+    p, ui = profile, desktop
+    slug = 'snk-neo-geo-aes'
+    p.rows[CATALOG + 'manifest.json']['platforms']['SNK Neo Geo AES'] = dict(dir=slug, buckets=['m'])
+    p.rows[CATALOG + 'covers/' + slug + '/m.json'] = {
+        'metalslug': [[5, 'Metal Slug', [['World', THREE]]]]}
+    # An unrelated game on another console must not supply the picture.
+    p.rows[COVERS]['metalslug'] = [[8, 'Metal Slug', [['World', TWO]]]]
+    p.options.save(ui.jobs.settings)
+    nes = tmp_path / 'NES'
+    nes.mkdir()
+    (nes / 'Moon Run (USA).nes').write_bytes(b'fixture')
+    ui.window.discovery_jobs.request('import', str(nes))
+    settle(ui.app, lambda: len(ui.library.all_games) == 1 and ui.library.all_games[0].artwork
+           and not ui.window.discovery_jobs.busy and ui.jobs.worker is None)
+    original = Path(ui.library.all_games[0].artwork)
+    assert original.read_bytes() == p.rows[SCANS + ONE]
+    neo = tmp_path / 'NeoGeo'
+    neo.mkdir()
+    for filename, member in [('mslug.zip', '201-p1.p1'), ('neogeo.zip', 'sp-s2.sp1')]:
+        with ZipFile(neo / filename, 'x') as z:
+            z.writestr(member, b'fixture')
+    ui.window.discovery_jobs.request('import', str(neo))
+    scan = ui.window.discovery_jobs
+    settle(ui.app, lambda: not scan.busy or scan.review_dialog is not None)
+    if scan.review_dialog:
+        scan.review_dialog.accept()
+    settle(ui.app, lambda: len(ui.library.all_games) == 2 and not scan.busy and ui.jobs.worker is None
+           and all(g.artwork for g in ui.library.all_games))
+    other, = [g for g in ui.library.all_games if g.rvdb_platform_id == NEO_GEO]
+    assert Path(other.rom).name == 'mslug.zip'
+    assert Target.from_game(other).stem == 'Metal Slug'
+    assert Path(other.artwork).read_bytes() == p.rows[SCANS + THREE]
+    assert original.read_bytes() == p.rows[SCANS + ONE]
+    assert '2 with artwork' in ui.jobs.status and '1 new' in ui.jobs.status
+    assert [u for u, _ in p.calls if u.startswith(SCANS)] == [SCANS + ONE, SCANS + THREE]
+    p.calls.clear()
+    ui.window.close()
+    fresh = ui.open()
+    library = fresh.pages.pages['Library']
+    settle(ui.app, lambda: len(library.all_games) == 2 and not fresh.discovery_jobs.busy)
+    settle(ui.app, lambda: '2 with artwork' in fresh.artwork_jobs.status)
+    assert '0 new' in fresh.artwork_jobs.status and '0 title cards' in fresh.artwork_jobs.status
+    assert all(g.artwork for g in library.all_games) and not p.calls
+
+
+@pytest.mark.parametrize('folder', ['SNK_-_Neo_Geo', 'NeoGeo', 'Neo Geo', 'SNK Neo Geo AES'])
+def test_scoped_local_covers_work_for_same_title_on_different_systems(profile, folder):
+    from services.emulators.models import NEO_GEO, PSX
+    p = profile
+    service = ArtworkService(p.folder)
+    for name, color in [(folder, 'blue'), ('NES', 'red'), ('PS1', 'green')]:
+        dest = p.folder / name / 'Named_Boxarts'
+        dest.mkdir(parents=True)
+        (dest / 'Metal Slug.png').write_bytes(picture(color))
+    for system, platform, stem, color in [(NES, 'NES', 'Metal Slug.nes', 'red'),
+                                          (NEO_GEO, 'Neo Geo', 'mslug.zip', 'blue'),
+                                          (PSX, 'PlayStation', 'Metal Slug.chd', 'green')]:
+        current = replace(game(system=system), platform=platform, rom=str(p.folder.parent / stem))
+        assert Path(service.get_artwork(current)).read_bytes() == picture(color)
+    assert not service.get_artwork(replace(game(system=SNES), platform='SNES', rom='/other/Metal Slug.sfc'))
+
+
+def test_all_local_systems_have_independent_folder_scopes(profile):
+    from services.game_catalog.platforms import SYSTEMS
+    p = profile
+    for n, key in enumerate(SYSTEMS):
+        dest = p.folder / key / 'Covers'
+        dest.mkdir(parents=True)
+        (dest / 'New Game.png').write_bytes(picture(QColor.fromRgb(n, 135, 64)))
+    service = ArtworkService(p.folder)
+    for key, (name, _, _) in SYSTEMS.items():
+        current = replace(game('New Game', key), platform=name)
+        assert Path(service.get_artwork(current)) == p.folder / key / 'Covers' / 'New Game.png'
+
+
+def test_arcade_mod_and_location_test_do_not_request_the_retail_game(profile):
+    from services.emulators.models import NEO_GEO
+    p = profile
+    for name in ('crswd2bl', 'samsh5fe'):
+        game_file = p.folder.parent / (name + '.zip')
+        game_file.write_bytes(b'edition')
+        target = replace(game(name, NEO_GEO, name), rom=str(game_file))
+        assert not Target.from_game(target).stem
+        assert not job(p, games=[target]).saved and not p.calls
+
+
+@pytest.mark.parametrize('fault', ['checksum', 'removed', 'unreadable'])
+def test_unavailable_covers_do_not_starve_later_games(profile, fault):
+    p = profile
+    repo = API + REPO + 'git/trees/'
+    p.rows[repo + 'master']['tree'][0]['path'] = 'Named_Boxarts'
+    p.rows[repo + SHA]['tree'] = []
+    games = []
+    for n, title in enumerate(('Ants', 'Bats', 'Cats', 'Dogs')):
+        data = picture(['blue', 'red', 'orange', 'green'][n])
+        if n < 3 and fault == 'unreadable':
+            data = b'broken picture' * 8  # correct provider hash, invalid image
+        blob = sha1(b'blob %d\0' % len(data) + data, usedforsecurity=False).hexdigest()
+        p.rows[repo + SHA]['tree'].append(dict(mode='100644', type='blob', path=title + '.png',
+                                               sha=blob, size=len(data)))
+        if n < 3 and fault == 'removed':
+            data = MissingMedia('Removed.')
+        elif n < 3 and fault == 'checksum':
+            data = b'incorrect'
+        p.rows[RAW + REPO + 'master/Named_Boxarts/' + title + '.png'] = data
+        path = p.folder.parent / (title + '.nes')
+        path.write_bytes(b'rom fixture')
+        games.append(replace(game(title, NES, title), rom=str(path)))
+    stats = job(p, games=games, scans=False, thumbnails=True)
+    assert (stats.examined, stats.errors, stats.saved) == (4, 3, 1)
+    assert [bool(ArtworkService(p.folder).get_artwork(g)) for g in games] == [False] * 3 + [True]
+    p.calls.clear()
+    assert job(p, games=games, scans=False, thumbnails=True).unavailable == 3
+    assert p.calls == []
+
+
+def test_imported_archive_uses_selected_retail_member_only(profile):
+    from services.library.scanner import RomScanner
+    from services.library.models import Game
+    p = profile
+    path = p.folder.parent / 'Moon Run.7z'
+    path.write_bytes(b'fixture')
+    clean = RomScanner().game_for_file(SimpleNamespace(name='test'), str(path), 'set/Moon Run (USA) [!].nes', False)
+    assert isinstance(clean, Game) and clean.artwork_member == 'Moon Run (USA) [!].nes'
+    clean.rvdb_platform_id = NES
+    clean.local_file_id = 'archive'
+    assert Target.from_game(clean).region == 'North America'
+    for member in ('Moon Run (USA) [h1].nes', 'Moon Run (Prototype).nes', 'Moon Run 2 (USA).nes'):
+        test = replace(clean, artwork_member=member)
+        assert not job(p, games=[test]).saved and not p.calls
+    assert job(p, games=[clean]).saved == 1
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + ONE]
+
+
+def test_preferred_render_shows_downloaded_front_in_3d_without_another_download(profile, artwork_app):
+    from services.artwork.collection import paint_choice
+    from ui.library.widgets.game_card import CoverLabel
+    p = profile
+    assert job(p, card='render').saved == 1
+    p.game.artwork = show(p, 'render')
+    assert p.game.artwork and p.game.artwork_style == '3d'
+    label = CoverLabel()
+    label.setFixedSize(160, 200)
+    label.show_cover(p.game)
+    assert not label.pixmap().isNull()
+    front, = p.game.artwork_items
+    assert paint_choice(p.game, (front,), front.choice, 'render') == front.path and not p.game.artwork_style
+    real = Image('render', str(p.folder / 'render.png'))
+    assert paint_choice(p.game, (front, real), '', 'render') == real.path and not p.game.artwork_style
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + ONE]
+
+
+def test_every_registered_provider_uses_the_shared_system_key_and_no_user_supplied_paths():
+    from services.artwork.catalog import system_sources
+    from services.game_catalog.platforms import PLATFORMS, REPOSITORIES, SYSTEMS, DISCOVERY_ONLY
+    from services.game_catalog.thumbnail_pins import THUMBNAILS
+    sources = system_sources()
+    assert set(PLATFORMS.values()) <= sources.keys() <= SYSTEMS.keys()
+    assert not DISCOVERY_ONLY.intersection(sources)
+    assert sources['libretro.snk.neo.geo'] == ('snk-neo-geo-aes', 'SNK_-_Neo_Geo')
+    assert sources['libretro.snk.neo.geo.cd'] != sources['libretro.snk.neo.geo']
+    for label, (repository, *_) in THUMBNAILS.items():
+        if label in REPOSITORIES:
+            console = REPOSITORIES[label]
+            if console != 'platform.arcade':
+                assert sources[console][1] == repository
+    assert not any(Target.from_game(game(system='../another-system')).system)
+
+
+def test_current_import_is_checked_first_but_cannot_override_another_copy(profile):
+    p = profile
+    new = p.folder.parent / 'Moon View.nes'
+    new.write_bytes(b'disposable test')
+    second = replace(game('Moon View', key='second'), rom=str(new))
+    p.rows[COVERS]['moonview'] = [[9, 'Moon View', [['World', THREE]]]]
+    old, fresh = (Target.from_game(g) for g in (p.game, second))
+    calls = []
+    work = ArtworkPass(p.folder, p.options, 'auto', p.fetch, saved=lambda key, *_: calls.append(key))
+    assert work.run((old, fresh), first={fresh.rom}).saved == 2
+    assert calls == [fresh.key, old.key]
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + THREE, SCANS + ONE]
+
+    other = replace(fresh, key='9'*64, rom=str(p.game.rom))
+    p.calls.clear()
+    new_work = ArtworkPass(p.folder, p.options, 'auto', p.fetch)
+    assert new_work.run((fresh, other), first={other.rom}).skipped == 2 and not p.calls
+
+
+@pytest.mark.parametrize('error', [OSError('offline'), MissingMedia('The whole manifest is gone.')])
+def test_automatic_failure_still_reports_network_outage_after_three_games(profile, error):
+    p = profile
+    items = []
+    for name in ('A', 'B', 'C', 'D'):
+        path = p.folder.parent / (name + '.nes')
+        path.write_bytes(b'inert')
+        items.append(replace(game(name, key=name), rom=str(path)))
+    p.rows[CATALOG + 'manifest.json'] = error
+    with pytest.raises(Stopped, match='Three consecutive'):
+        job(p, games=items)
+    assert len(p.calls) == 3
+
+
+@pytest.mark.parametrize('status', [404, 410, 403, 429, 503])
+def test_missing_picture_is_distinct_from_a_provider_outage_or_limit(artwork_app, status):
+    from unittest.mock import Mock
+    from ui.widgets.media_download import Fetch
+    client = Fetch(lambda: False)
+    client.manager = Mock()
+    reply = client.manager.get.return_value
+    reply.isFinished.return_value = True
+    reply.bytesAvailable.return_value = 0
+    reply.attribute.return_value = status
+    reply.url.return_value = request_for(SCANS + ONE).url()
+    with pytest.raises(MissingMedia if status in (404, 410) else Stopped):
+        client(SCANS + ONE, 4096)
+    client.manager.get.assert_called_once()
+    reply.deleteLater.assert_called_once()
+
+
+def test_new_files_in_registered_folder_get_covers_on_refresh_and_startup(desktop, profile, tmp_path):
+    ui, p = desktop, profile
+    folder = tmp_path / 'NES'
+    folder.mkdir()
+    p.options.save(ui.jobs.settings)
+    p.rows[COVERS].update({'moonrise': [[42, 'Moon Rise', [['World', TWO]]]],
+                           'moonview': [[43, 'Moon View', [['World', THREE]]]]})
+    (folder / 'Moon Run.nes').write_bytes(b'first import')
+    p.folder.mkdir()
+    local = p.folder / 'Moon Run.png'
+    local.write_bytes(picture('orange'))
+
+    def watch(window, count):
+        page, jobs = window.pages.pages['Library'], window.artwork_jobs
+        settle(ui.app, lambda: not window.discovery_jobs.busy and jobs.worker is None
+               and f'{count} with artwork' in jobs.status)
+        assert len(page.all_games) == count
+        assert all(g.artwork for g in page.all_games)
+        return {Path(g.rom).stem: Path(g.artwork) for g in page.all_games}
+
+    ui.window.discovery_jobs.request('import', str(folder))
+    assert watch(ui.window, 1) == {'Moon Run': local}
+    assert not p.calls
+    (folder / 'Moon Rise.nes').write_bytes(b'after add games')
+    ui.window.discovery_jobs.request('refresh')
+    before = watch(ui.window, 2)
+    assert before['Moon Rise'].read_bytes() == p.rows[SCANS + TWO]
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + TWO]
+    ui.window.close()
+    p.calls.clear()
+    (folder / 'Moon View.nes').write_bytes(b'while closed')
+    after = watch(ui.open(), 3)
+    assert after.pop('Moon View').read_bytes() == p.rows[SCANS + THREE]
+    assert after == before and local.read_bytes() == picture('orange')
+    assert [url for url, _ in p.calls if url.startswith(SCANS)] == [SCANS + THREE]

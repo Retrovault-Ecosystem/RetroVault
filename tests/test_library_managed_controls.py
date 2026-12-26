@@ -33,7 +33,8 @@ def panel(monkeypatch):
     retroarch.process_running.return_value = False
     session = EmulatorSession(retroarch, managed_libretro=worker)
     monkeypatch.setattr(session, 'managed_libretro_status', Mock(return_value=(True, 'Ready')), raising=False)
-    config = {'emulation': {'libretro_direct_platforms': [NES, SNES]}}
+    config = {'emulation': {'preferred_player': 'retroarch', 'libretro_direct_platforms': [NES, SNES]},
+              'retroarch': {'executable': '/usr/bin/true'}}
     loader = Mock()
     loader.load.return_value = config
     controller = GameLaunchController(launcher=session, config_loader=loader)
@@ -59,7 +60,7 @@ def test_managed_controls_follow_edition_and_session(panel, platform, suffix, co
     details.show_game(game)
     assert f'Core: {core}' in details.metadata.text()
     assert details.presentation_studio.isHidden()
-    assert 'RetroArch' in details.backend_note.text()
+    assert 'separate' in details.backend_note.text()
     assert not details.save_button.isEnabled()
     details.launch_button.click()
     assert worker.launch.call_args.args[0].local_file_id == 'selected'

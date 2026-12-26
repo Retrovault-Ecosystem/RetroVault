@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 from config import ConfigLoader
+from services.emulators.models import NEO_GEO
 from services.retroarch.process_group import group_exists, terminate_group
 from services.retroarch.validator import LaunchValidator
 from services.retroarch.diagnostics import LaunchDiagnostics
@@ -45,6 +46,7 @@ from .core_options_runtime import CoreOptionsRuntimeConfig
 from .overlay_runtime import OverlayRuntimeConfig
 from .adaptive_bezel_runtime import AdaptiveBezelRuntime
 from .session_config import RetroArchSessionConfig
+from services.presentation.system_bezels import session_bezel
 from .shader_runtime import ShaderRuntimeConfig
 
 
@@ -128,6 +130,8 @@ class RetroArchLauncher:
 
         self._active_process = None
         self._active_group = None
+        self._exit_context = ()
+        self.retroarch_error = ''
         self.cleanup_errors = []
         self._active_primary_config = None
         self._active_contain_config = None
@@ -225,6 +229,8 @@ class RetroArchLauncher:
             return None
 
         process = self._active_process
+        self.retroarch_error = LaunchDiagnostics.exited(returncode, *self._exit_context)
+        self._exit_context = ()
         self._active_process = None
         self._active_group = None
         self._cleanup_active_transients()
@@ -285,6 +291,7 @@ class RetroArchLauncher:
             except ProcessLookupError:
                 return False
         terminate_group(process, group, self._wait_for_process_group_exit)
+        self._exit_context = ()
         self._active_process = None
         self._active_group = None
         self._cleanup_active_transients()
@@ -298,6 +305,7 @@ class RetroArchLauncher:
             return {"success": False, "error": "RetroArch process is already running."}
         if self._active_process is not None:
             self.clear_exited_process()
+        self.retroarch_error = ''
         if self.cleanup_errors:
             self._cleanup_active_transients()
         if self.cleanup_errors:
@@ -307,7 +315,8 @@ class RetroArchLauncher:
         known_platform = (
             requested_platform.strip()
             if isinstance(requested_platform, str)
-            and requested_platform.strip() in PlatformPresentationPolicyRegistry.canonical_platform_ids()
+            and (requested_platform.strip() in PlatformPresentationPolicyRegistry.canonical_platform_ids()
+                 or requested_platform.strip() == NEO_GEO or requested_platform.strip().startswith('media.'))
             else None
         )
         prerequisites = LaunchValidator(self.command, profile.core).validate(
@@ -356,6 +365,7 @@ class RetroArchLauncher:
                         platform_id=platform_id,
                         core_identity=canonical_libretro_core_identity(profile.core),
                         requested=PresentationProfile(overlay=profile.overlay, shader=profile.shader),
+                        rom=profile.rom, archive_member=profile.archive_member,
                     ).package
                 )
             except (
@@ -465,6 +475,8 @@ class RetroArchLauncher:
                 getattr(profile, 'local_file_id', ''), profile.core,
                 getattr(profile, 'source_rom', '') or profile.rom))
             session_kwargs = {'save_values': save_values} if save_values else {}
+            if production_package is None and session_bezel(platform_id, profile.shader):
+                session_kwargs['system_bezel'] = True
             session_config = (
                 self.session_config.create(
                     **session_kwargs,
@@ -717,9 +729,10 @@ class RetroArchLauncher:
 
             self._active_process = process
             self._active_group = process.pid
+            self._exit_context = (known_platform, profile.core, profile.rom)
             if not self.process_running():
                 self.clear_exited_process()
-                return {"success": False, "error": "RetroArch exited during startup."}
+                return {"success": False, "error": self.retroarch_error or "RetroArch exited during startup."}
 
             return {
                 "success": True,

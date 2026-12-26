@@ -10,12 +10,12 @@ import json
 import re
 
 from .core_acquisition import PinnedCoreArtifact
-from .core_profiles import CoreBuildPin
+from .core_profiles import CoreBuildPin, DIRECT_SYSTEMS
 from .launch_boundary import hex_digest
 from .models import Limits
 from .profiled_request import ProfiledCoreRequest, ProfiledWorkerPlan
 
-SUPPORTED = ('platform.nintendo.nes', 'platform.nintendo.snes', 'platform.sega.genesis')
+SUPPORTED = DIRECT_SYSTEMS
 RUN_ID = re.compile('[0-9a-f]{32}')
 MAX_TEMPLATE = 64 * 1024
 _LIMITS = Limits()

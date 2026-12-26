@@ -1,17 +1,37 @@
 """One owned Qt discovery worker, one pending request, one publication owner."""
+from threading import Event
+
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QDialog, QWidget
 from services.library.discovery import DiscoveryControl, DiscoveryCancelled
+from ui.library.widgets.import_versions import ImportVersions
 
 
 class _DiscoveryWorker(QThread):
     progress = pyqtSignal(object)
+    review_requested = pyqtSignal(object)
 
     def __init__(self, controller, request, generation, parent):
         super().__init__(parent)
         self.controller, self.request, self.generation = controller, request, generation
-        self.control = DiscoveryControl(self.progress.emit)
+        self.control = DiscoveryControl(self.progress.emit, choose_import=self._choose_import)
+        self._answered = Event()
+        self._selection = None
         self.result = None
         self.error = None
+
+    def _choose_import(self, review):
+        self.review_requested.emit(review)
+        while not self._answered.wait(.1):
+            self.control.check()
+        self.control.check()
+        if isinstance(self._selection, Exception):
+            raise self._selection
+        return self._selection
+
+    def answer(self, selection):
+        self._selection = selection
+        self._answered.set()
 
     def run(self):
         try:
@@ -34,6 +54,7 @@ class DiscoveryJobs(QObject):
         self._worker = None
         self._generation = 0
         self._pending = None
+        self.review_dialog = None
         self._closing = False
         self.committing = False
 
@@ -47,7 +68,7 @@ class DiscoveryJobs(QObject):
         self._generation += 1
         if self._worker is not None:
             self._pending = (kind, directory)
-            self._worker.control.cancel()
+            self._cancel_worker()
             self.status.emit('Cancelling older discovery; latest request is pending…')
             return
         self._start(kind, directory)
@@ -63,10 +84,46 @@ class DiscoveryJobs(QObject):
         worker = _DiscoveryWorker(self.controller, request, self._generation, self)
         self._worker = worker
         worker.progress.connect(self._progress)
+        worker.review_requested.connect(self._review)
         worker.finished.connect(self._finished)
         self.busy_changed.emit(True)
         self.status.emit('Discovering Library… Browse the last completed Library while this runs.')
         worker.start()
+
+    def _review(self, review):
+        worker = self.sender()
+        if self._closing or worker is not self._worker or worker.generation != self._generation:
+            return
+        parent = self.parent()
+        dialog = None
+
+        def finish(result):
+            self.review_dialog = None
+            try:
+                selected = dialog.selected_indices() if result == QDialog.DialogCode.Accepted else None
+            except Exception as exc:
+                selected = exc
+            worker.answer(selected)
+            dialog.deleteLater()
+
+        try:
+            dialog = ImportVersions(review, parent if isinstance(parent, QWidget) else None)
+            self.review_dialog = dialog
+            dialog.finished.connect(finish)
+            dialog.open()
+        except Exception as exc:
+            # The worker must never wait indefinitely for a dialog that failed to open.
+            self.review_dialog = None
+            worker.answer(exc)
+            if dialog is not None:
+                dialog.deleteLater()
+            return
+        self.status.emit('Choose which game versions to add.')
+
+    def _cancel_worker(self):
+        self._worker.control.cancel()
+        if self.review_dialog is not None:
+            self.review_dialog.reject()
 
     def _progress(self, progress):
         worker = self.sender()
@@ -84,7 +141,7 @@ class DiscoveryJobs(QObject):
         self._generation += 1
         self._pending = None
         if self._worker is not None:
-            self._worker.control.cancel()
+            self._cancel_worker()
             self.status.emit('Cancelling discovery… No update will be published.')
 
     def _finished(self):

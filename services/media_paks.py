@@ -12,16 +12,27 @@ import stat
 
 from config.paths import APP_ROOT, data_home
 from services import file_guard
+from services.emulators.models import DIRECT_PLATFORMS, GAME_GEAR, MASTER_SYSTEM, NEO_GEO, SG1000
+from services.library.media_formats import SYSTEMS as DISK_SYSTEMS
 from services.library.identity import game_identity
+from services.presentation.system_bezels import SYSTEM_BEZELS, system_frame
 from services.retroarch.system_index import FAMILIES
 
 NES, SNES, GENESIS = 'platform.nintendo.nes', 'platform.nintendo.snes', 'platform.sega.genesis'
 CONSOLES = {NES: 'NES', SNES: 'SNES', GENESIS: 'Sega Genesis'}
+# Local frames and full screen follow the regular player's system list.
+# Dedicated artwork and download sources have their own inventories.
+DISPLAY_SYSTEMS = dict(DIRECT_PLATFORMS)
+BEZEL_SYSTEMS = {**CONSOLES, **{key: bezel.label for key, bezel in SYSTEM_BEZELS.items()}, **DISPLAY_SYSTEMS}
 # Local movies work for every linked platform. Only the original three have
 # dedicated external links. Listing a core in the browser never adds a platform.
 MOVIE_SYSTEMS = {**CONSOLES, **{key: name for group in FAMILIES.values()
                               for name, _, key, *_ in group
                               if key.startswith('platform.') and key not in CONSOLES}}
+MOVIE_SYSTEMS.update(DISPLAY_SYSTEMS)
+MOVIE_SYSTEMS[NEO_GEO] = 'Neo Geo'
+for _disk in DISK_SYSTEMS.values():
+    MOVIE_SYSTEMS.setdefault(_disk.platform, _disk.name)
 # The existing production artwork stays intact. These apertures belong only
 # to the optional, desktop-side copy of the frame.
 CLASSIC = {
@@ -29,6 +40,10 @@ CLASSIC = {
           '60ef56a330ae0661e3ca4e83f2fb2daa3e071a13b0720fa808ad252fed1d7807'),
     SNES: ('snes/classic/RetroVault_SNES_Classic_1080p.png', (438, 71, 1044, 783),
            'c13afba3eb9cf7bdf7192e061ee48d9f3b87ad3720982a116446b068ffd9e169'),
+    # Match the glass in the existing Genesis production master. The
+    # Libretro core still controls the aspect ratio inside the opening.
+    GENESIS: ('genesis/classic/RetroVault_Genesis_Classic.png', (312, 80, 1296, 770),
+              '8e8ef7137843ec26dec708b3eb9404cda62dd1b924b82f69518e4e620f9332a0'),
 }
 SOURCES = {
     'orionsangel': 'https://forums.libretro.com/t/orionsangels-console-game-themed-bezels/10472',
@@ -51,11 +66,12 @@ class Picture:
     file: str
     size: int
     digest: str
+    directory: str = 'No_Curvature'
 
     @property
     def url(self):
         return ('https://raw.githubusercontent.com/Duimon/Retroarch-Overlays/'
-                '16b11e93a6e43b6b0e82bf1384f20dd6ea7da38a/No_Curvature/' + self.file)
+                '16b11e93a6e43b6b0e82bf1384f20dd6ea7da38a/' + self.directory + '/' + self.file)
 
     @property
     def size_text(self):
@@ -100,6 +116,22 @@ PICTURES = {
         'jp_night': Picture('night/Super_Famicom.png', 3030766,
                             'c1183249d5632c6650218469d20d9eb91623da6922c2478b8ed9dd2c41451c18'),
     },
+    GENESIS: {
+        'day': Picture('logo/Genesis.png', 1294269,
+                       '3f144faa1b2cbd5e7e8b0157d16f686a19b03e76e67116eeba380ae3f4032d98'),
+    },
+    MASTER_SYSTEM: {
+        'day': Picture('logo/SMS.png', 283496,
+                       '747cae26a89256265a41998139d850102ec03bef00e38abc35b5a2428149f60d'),
+    },
+    GAME_GEAR: {
+        'day': Picture('SEGA_Game_Gear/Game_Gear.png', 1923514,
+                       '2136d89b91ced38df8ef69dbf9dd284087d16dca8b64e84d51f7e8af4306f6ce', directory='Logo'),
+    },
+    SG1000: {
+        'day': Picture('logo/SG-1000.png', 379110,
+                       '41fda792c4a8a6ca41aef88ab79a17514660cd2ec882f21035b82c3ac5fb0bee'),
+    },
 }
 
 
@@ -123,13 +155,15 @@ def _setting(config, key, console):
 
 
 def frame_id(config, console):
-    return _setting(config, 'frames', console) if console in CLASSIC else ''
+    if console in SYSTEM_BEZELS:
+        return system_frame(config, console)
+    return _setting(config, 'frames', console) if console in DISPLAY_SYSTEMS else ''
 
 
 def start_fullscreen(config, console):
     """Only an explicit per-console choice can take over the screen."""
     modes = media_config(config).get('fullscreen')
-    return console in CLASSIC and isinstance(modes, dict) and modes.get(console) is True
+    return console in DISPLAY_SYSTEMS and isinstance(modes, dict) and modes.get(console) is True
 
 
 def _valid_edition(edition):
@@ -138,7 +172,7 @@ def _valid_edition(edition):
 
 def display_editions(game):
     """A missing file ID must never silently broaden an edit to the whole console."""
-    if getattr(game, 'rvdb_platform_id', '') not in CLASSIC:
+    if getattr(game, 'rvdb_platform_id', '') not in DISPLAY_SYSTEMS:
         return {}
     variants = getattr(game, 'variants', None) or [
         {'rom': getattr(game, 'rom', ''), 'local_file_id': getattr(game, 'local_file_id', '')}]
@@ -151,8 +185,8 @@ def display_editions(game):
 
 def _display_key(console, edition):
     """An edition is the Library file (including an archive), never a display title."""
-    if console not in CLASSIC or not _valid_edition(edition):
-        raise ValueError('Choose a local NES or SNES game in the Library.')
+    if console not in DISPLAY_SYSTEMS or not _valid_edition(edition):
+        raise ValueError('Choose a local game for a Managed Libretro system in the Library.')
     return sha256((console + '\0' + edition).encode('utf-8', 'surrogatepass')).hexdigest()
 
 
@@ -252,9 +286,14 @@ def read_local_frame(path):
 
 
 def frame_data(console, choice):
-    if console not in CLASSIC:
-        raise ValueError('A desktop frame requires NES or SNES.')
+    if console in SYSTEM_BEZELS and choice == 'classic':
+        bezel = SYSTEM_BEZELS[console]
+        return bezel.verified_picture(), bezel.opening
+    if console not in DISPLAY_SYSTEMS:
+        raise ValueError('Choose a Managed Libretro system.')
     if choice == 'classic':
+        if console not in CLASSIC:
+            raise ValueError('Choose a Skyline frame or your own picture for this system.')
         path, aperture, expected = CLASSIC[console]
         data = read_local_frame(APP_ROOT / 'retrovault' / path)
         if sha256(data).hexdigest() != expected or frame_dimensions(data) != (1920, 1080):
@@ -278,6 +317,61 @@ def _retain_frame(data):
         if folder.read(name, limit=MAX_FRAME_BYTES) != data:
             raise ValueError('The local frame copy could not be verified.')
     return digest
+
+
+def store_console_frame(console, style, data):
+    """Make a reviewed frame available for preview without changing anyone's preferences."""
+    picture = PICTURES.get(console, {}).get(style)
+    if not picture:
+        raise ValueError('Choose an available console frame.')
+    picture.check(data)
+    return _retain_frame(data)
+
+
+def _frame_reference(console, edition, group):
+    key = _display_key(console, edition)
+    try:
+        record = file_guard.read(_image_folder() / group / key, limit=129)
+    except FileNotFoundError:
+        return ''
+    if not re.fullmatch(key.encode('ascii') + b':[a-f0-9]{64}', record):
+        raise ValueError('The downloaded bezel does not match this game file.')
+    return record[65:].decode('ascii')
+
+
+def installed_bezel(console, edition):
+    """Look up one offline offer. It is never the user's active frame by default."""
+    return _frame_reference(console, edition, 'games')
+
+
+def overlay_picture(console, edition):
+    """The verified picture behind a game overlay. This is not a player setting."""
+    return _frame_reference(console, edition, 'game-overlays')
+
+
+def _remember_frame(console, edition, group, digest):
+    key = _display_key(console, edition)
+    record = (key + ':' + digest).encode('ascii')
+    with file_guard.directory(_image_folder() / group, create=True) as folder:
+        if folder.info(key) is None:
+            folder.write(key, record, expected=None)
+        if folder.read(key, limit=len(record)) != record:
+            raise ValueError('A different border is already installed for this game file.')
+    return digest
+
+
+def remember_overlay_picture(console, edition, data):
+    """Cache the source by content so changing player never requires a second transfer."""
+    _display_key(console, edition)
+    return _remember_frame(console, edition, 'game-overlays', _retain_frame(data))
+
+
+def install_bezel(console, edition, data):
+    """Keep a verified game picture available without changing display preferences."""
+    existing = installed_bezel(console, edition)
+    if existing and existing != sha256(data).hexdigest():
+        raise ValueError('A different bezel is already installed for this game file.')
+    return _remember_frame(console, edition, 'games', _retain_frame(data))
 
 
 class MediaPreferences:
@@ -324,8 +418,17 @@ class MediaPreferences:
         self._save_display(console, edition, frame=None, fullscreen=None)
 
     def choose_frame(self, console, choice, *, edition=None):
-        if console not in CLASSIC:
-            raise ValueError('Choose NES or SNES.')
+        if console in SYSTEM_BEZELS:
+            if edition is not None or choice not in ('classic', ''):
+                raise ValueError('Choose a built-in system bezel or turn it off.')
+            if choice:
+                SYSTEM_BEZELS[console].verified_picture()
+            self._save('frames', {console: choice})
+            return choice
+        if console not in DISPLAY_SYSTEMS:
+            raise ValueError('Choose a Managed Libretro system.')
+        if choice == 'classic' and console not in CLASSIC:
+            raise ValueError('This system has no Classic frame.')
         if isinstance(choice, bytes):
             choice = _retain_frame(choice)
         elif choice not in ('', 'classic', *THEME_FRAMES):
@@ -337,8 +440,8 @@ class MediaPreferences:
         return choice
 
     def choose_fullscreen(self, console, enabled, *, edition=None):
-        if console not in CLASSIC or type(enabled) is not bool:
-            raise ValueError('Choose a display mode for NES or SNES.')
+        if console not in DISPLAY_SYSTEMS or type(enabled) is not bool:
+            raise ValueError('Choose a display mode for a Managed Libretro system.')
         if edition is None:
             self._save('fullscreen', {console: enabled})
         else:
@@ -366,6 +469,23 @@ class MediaPreferences:
         elif filename != '':
             raise ValueError('Choose a local MP4.')
         self._save('game_movies', {key: str(filename)})
+
+    def add_missing_movie(self, game, filename):
+        """A selected pack can fill a gap, never overwrite a link or a folder match."""
+        key = _movie_key(game)
+        if not key:
+            raise ValueError('Choose a game in the Library first.')
+        _individual_clip(Path(filename), inspect=True)
+
+        def require_missing(current):
+            section = current.get('media_paks', {})
+            if not isinstance(section, dict) or not isinstance(section.get('game_movies', {}), dict):
+                raise ValueError('The video choices need repair. No links were replaced.')
+            if key in section.get('game_movies', {}) or find_movie(current, game):
+                raise ValueError('A video choice already exists. It was left in place.')
+
+        self.writer.update({'media_paks': {'game_movies': {key: str(filename)}}},
+                           check_current=require_missing)
 
 
 def clip_names(game):

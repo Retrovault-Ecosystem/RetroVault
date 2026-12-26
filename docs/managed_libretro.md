@@ -1,10 +1,110 @@
 # Managed Libretro in RetroVault
 
-**RetroArch remains the default.** Open the regular RetroVault application and
-choose **Settings → Managed Libretro** to opt in separately for NES or SNES.
-If you already used the Desktop Trial, your verified local cores and compatible
-saves are available immediately. Choose your consoles in the regular application
-even if you enabled them in the trial.
+**Managed Libretro is preferred for supported systems.** In regular RetroVault,
+open **Settings → Core Manager** to choose a player for one system at a time.
+Installed RetroArch users can also select a preferred player in Settings.
+Removing RetroArch hides its controls and keeps the saved choices for later.
+Reopen the application after installing or removing a player. The Desktop Trial keeps its own player
+choices but shares compatible NES and SNES cores and saves.
+
+## Core Manager
+
+A **core** is the part that runs a game. You can look around without installing
+anything. For a first Sega game, try **Genesis Plus GX**. A single installation
+covers Sega Genesis (Mega Drive), Master System, Game Gear and SG-1000. Each
+system has its own switch.
+
+1. Open **Settings → Core Manager**. Search for **Genesis** or **Master System**.
+   Select **Genesis Plus GX**. Check the **system** shown in the right-hand panel.
+   You can change it without changing the player.
+2. To wait until your first game, click **Set up Genesis Plus GX on first Play**.
+   This selects the player just for this system. No file is installed yet.
+   Otherwise, choose **Install local build** or **Import local core…**.
+   **Show build details** identifies the exact file that RetroVault accepts.
+3. If already installed, click **Use Managed Libretro**. If switching from
+   another direct core, the button names the new core. Select a second system
+   separately if you want to change its player too.
+4. In **Game Library**, select a game and press **Play**. Use a Genesis
+   `.md`, `.gen`, `.smd` or Genesis-headered `.bin` cartridge with Genesis
+   Plus GX. Use `.sms` for Master System. The same files can be inside `.7z`.
+   Mega Drive is another name for Genesis. A Sega CD game needs a different player.
+5. If you have RetroArch installed, find the active core and system in **Core Manager** and click
+   **Use RetroArch**. For SNES the button can show **Use Snes9x standalone**
+   instead, depending on your saved choice. The change takes effect on the
+   next launch. Your installed cores, saves and other systems stay in place.
+
+| What you see | What it tells you |
+| --- | --- |
+| Systems listed for this core | Broad compatibility from the catalog. A listed system might still need RetroArch. |
+| Direct play in RetroVault | The systems and specific game types supported by this build in the regular application. |
+| Local build available | A candidate file is on this computer. RetroVault checks its size and fingerprint before installing. |
+| Download on first Play | Play fetches the missing core, checks it, then opens your game. Use the **Managed downloads** filter to find these cores. |
+| Installed | The local build was checked. The current player line tells you whether it is selected. |
+| Play tested | A real test game ran through the Library. Look for separate results for in-game saves and save states. Other games can have different requirements. |
+
+### First Play
+
+**Check again**, browsing and searching use local information only. Choose your
+game and edition, then press **Play**. An installed core launches normally.
+If there is no RetroArch Library route for the system, Play can offer a tested
+Managed Libretro player. The dialog names the system before saving your choice.
+Cancelling keeps your previous player. If the selected player needs a core,
+pressing **Play** starts setup without a second confirmation.
+
+| Available source | What happens |
+| --- | --- |
+| Prepared local copy | RetroVault checks and installs it without a download. |
+| Verified download | RetroVault fetches just the recommended core for your selected player and game. Games, firmware and artwork are never part of this download. |
+| **Choose the verified core** | Select a local file if this computer has no approved copy or download source. |
+| **Cancel** | Stops setup and launch. You can decide next time. |
+
+The installed copy stays in your own data folder across restarts. For example,
+after downloading Genesis Plus GX for Genesis, you can choose it for Master
+System too. Both systems can use the same file offline. Each system keeps its
+own player choice and saves. If you remove the core, Play sets it up
+again. An unreadable, changed or conflicting file stops setup so you can
+inspect it. A failed launch never switches players.
+
+The system list includes reference entries. A system with no matching core is
+marked as such. **RetroArch downloads** lists available Linux candidates.
+**Manual in RetroArch** means you can use **Show downloaded cores** and
+RetroArch’s **Load Core**. It does not promise a RetroVault Library launch.
+
+### Where the files come from
+
+* **Managed Libretro** checks an exact build for each tested game format.
+  The app checks its prepared copy under
+  `$XDG_CACHE_HOME/retrovault-core-builds/<sha256>/<filename>` before starting
+  a network transfer. Verified installations live in
+  `$XDG_DATA_HOME/retrovault/libretro/cores`. If neither copy exists, Play can
+  use a [private source on this computer](managed_core_source.md) or an HTTPS
+  server you chose. You can also import an exact file. RetroVault checks the
+  file size and fingerprint before it lets a game use any of these copies.
+  There is no public server configured for these custom builds.
+* **RetroArch** keeps using your chosen folder first. For missing cores, the
+  Linux x86-64 client can request the exact filename and signature from
+  [Libretro’s build server](https://buildbot.libretro.com/nightly/linux/x86_64/latest/).
+  Verification uses OpenSSL and the pinned [public key](https://github.com/libretro/RetroArch/blob/a40a687bc55499350f06a20e74924d8336d085dd/core_signing_keys.h)
+  with the [Libretro signature format](https://github.com/libretro/RetroArch/blob/a40a687bc55499350f06a20e74924d8336d085dd/tools/core_sign.py).
+  A missing signature, redirect, damaged archive or changed binary stops
+  installation. Files are kept in `$XDG_DATA_HOME/retrovault/retroarch-cores`.
+  The application never writes into your RetroArch folder or uses a nightly
+  download as a substitute for a tested Managed build.
+
+The normal Linux defaults are `~/.cache` and `~/.local/share`. The catalog
+ships without emulator binaries. Core availability can change on the server.
+
+In **Core Manager**, open **Show build details → Managed core server…** to
+change the source. On a paired computer, **My private source on this computer**
+is the initial choice unless you previously saved a preference. **Another
+HTTPS server** accepts an address without a password. **Local files only**
+turns downloads off for Managed cores. On an unpaired computer, leave the
+address blank for the same local-only behavior. Changing the source never
+starts a download or changes your installed games, cores or player choices.
+
+See the [verified systems and limits](../qualification/d1/core-expansion/README.md)
+for tested combinations. A system can have several tested players. To resume an
+existing save, choose the same core, game and edition you used to create it.
 
 ## Start RetroVault
 
@@ -43,10 +143,15 @@ path to its approved local build. Skip imports for cores already installed.
 
 Both launchers use the [pinned build catalog](../services/libretro_runtime/desktop_catalog.json).
 The importer checks the binary's size and digest and refuses to overwrite an existing
-core. Local play uses only imported builds. No download starts on app launch,
-availability checks, selection or play.
+core. No download starts on app launch, availability checks or selection.
+Play starts the required core download automatically. You can cancel while it transfers.
 
 ## Choosing a console
+
+For the regular application, use [Core Manager](#core-manager) to install a
+build or choose between cores. The **Managed Libretro** section of Settings
+also lets you enable or disable systems. The instructions below illustrate
+the original NES and SNES choices.
 
 1. Start **RetroVault**. Use the window titled **RetroVault · Desktop Trial**
    only if you want to change the trial's separate preferences.
@@ -78,7 +183,7 @@ The default XDG configuration and data directories are `~/.config` and
 
 ## Playing
 
-Open **Media → Bezels** for NES or SNES, or **Game info → Full screen and
+Open **Media → Bezels** for a system, or **Game info → Full screen and
 bezels…** for one game file. **Start in full screen** saves that preference
 immediately. **Preview full screen** shows a sample without launching a core.
 Choose **Use this frame** separately to save the artwork. See the
@@ -97,7 +202,9 @@ Keep the game window focused for input. Switching focus releases keys.
 | --- | --- |
 | Move | Arrow keys |
 | Start and Select | Enter and Shift |
-| Controller B and A | Z and X |
+| NES and SNES B and A | Z and X |
+| Sega Genesis A, B and C | A, Z and X |
+| Master System 1, 2 and Pause | Z, X and Enter |
 | SNES Y and X | A and S |
 | SNES L and R | Q and W |
 | Show or hide controls | F1 |
@@ -125,7 +232,9 @@ The managed player can display a verified still picture around the game.
 
 ## Saves
 
-Use the game's save feature and **Stop Game** for cartridge progress. Wait for
+Check the save results for your system and core first. Some games have no
+battery save and some direct players were verified only with save states.
+For games with persistent saves, use the game's save feature and **Stop Game**. Wait for
 the session to finish. Reopen the same edition to check progress before loading
 a state.
 

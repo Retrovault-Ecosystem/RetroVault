@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 
 from .core_acquisition import PinnedCoreArtifact
-from .core_profiles import CoreBuildPin, CoreProfile, core_profile_for
+from .core_profiles import CoreBuildPin, CoreProfile, profile_for_artifact
 from .launch_boundary import canonical, digest, hex_digest
 from .models import HEADER_SHA256
 
@@ -37,7 +37,7 @@ class ProfiledCoreRequest:
 
     @property
     def profile(self) -> CoreProfile:
-        return core_profile_for(self.platform_id)
+        return profile_for_artifact(self.platform_id, self.selected_core)
 
     @property
     def core_sha256(self) -> str:

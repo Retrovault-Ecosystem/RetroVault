@@ -57,6 +57,7 @@ class CoverLabel(QLabel):
     """Small original pixel landscape when a game has no usable artwork."""
     seed = 0
     caption = ''
+    platform = ''
 
     def show_cover(self, game):
         self.clear()
@@ -77,10 +78,12 @@ class CoverLabel(QLabel):
         title = str(getattr(game, 'name', ''))
         self.caption = ' '.join(title.split()).upper()[:160]
         system = str(getattr(game, 'platform', ''))
+        self.platform = short_system(game).upper()[:96] if system and system.casefold() != 'unknown' else ''
         self.seed = crc32((system + '\0' + title).encode('utf-8', errors='replace'))
         self.setText('🎮')
-        self.setAccessibleName('No cover art for ' + title)
-        self.setToolTip(title + '\nRetroVault illustration · No cover image found')
+        reason = getattr(game, 'artwork_note', '') or 'No cover image found.'
+        self.setAccessibleName('No cover art for ' + title + '. ' + reason)
+        self.setToolTip(title + '\nRetroVault title card\n' + reason)
 
     def _lettering(self, painter, sun):
         # Draw in the same 80 × 100 coordinate space as the scene. Split a
@@ -115,6 +118,20 @@ class CoverLabel(QLabel):
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.3)
         painter.setFont(font)
         painter.drawText(QRectF(0, 88, 80, 8), Qt.AlignmentFlag.AlignCenter, 'RETROVAULT')
+        if self.platform:
+            # Two editions can have exactly the same name, even side by side.
+            # Distinguish the systems without pretending this is box art.
+            font.setPixelSize(5)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, .4)
+            painter.setFont(font)
+            label = painter.fontMetrics().elidedText(self.platform, Qt.TextElideMode.ElideRight, 57)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(4, 11, 23, 192))
+            painter.drawRoundedRect(QRectF(4, 4, 15 + painter.fontMetrics().horizontalAdvance(label), 10), 2, 2)
+            painter.fillRect(7, 8, 5, 2, sun)
+            painter.fillRect(9, 6, 1, 6, sun)
+            painter.setPen(QColor('#f9fcff'))
+            painter.drawText(QRectF(15, 4, 58, 10), Qt.AlignmentFlag.AlignVCenter, label)
 
     def paintEvent(self, event):
         if self.text() != '🎮':
@@ -158,7 +175,18 @@ class CoverLabel(QLabel):
                     p.fillRect(i, y, stride, 100-y, color)
                     if skyline == 1 and layer and value % 2 == 0:
                         p.fillRect(i+1, y+2, 1, 2, light)
-            if skyline != 1:
+            if skyline == 2:
+                # A pixel road converging on the horizon.
+                p.fillRect(0, 65, 80, 35, near)
+                for y in range(65, 99):
+                    offset = (y - 65)**2 // 18
+                    left = max(0, 40 - offset - 3)
+                    p.fillRect(left, y, 80 - 2 * left, 1, water)
+                    p.fillRect(left, y, 1, 1, light)
+                    p.fillRect(79 - left, y, 1, 1, light)
+                    if y in (65, 67, 71, 72, 78, 79, 80, 81):
+                        p.fillRect(39, y, 2, 1, sun)
+            elif skyline == 0:
                 p.fillRect(0, 66, 80, 34, water)
                 for y in range(67, 99, 2):
                     span = 4 + (seed//y + 3*y) % 12

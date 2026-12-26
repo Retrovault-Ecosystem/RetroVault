@@ -12,6 +12,13 @@ def _label(value):
     return re.sub('[^a-z0-9]', '', value.lower())
 
 
+def _system_label(value):
+    # EmulationStation folders, Libretro collection names and RVDB often
+    # spell the same system with different separators. Keep significant
+    # characters such as the + in MSX2+ and all non-Latin letters.
+    return re.sub(r'[\s._-]+', '', value.casefold())
+
+
 _FOLDERS = {_label(name): role for role, name in ROLES.items()}
 _FOLDERS.update({
     'covers': 'front', 'front': 'front', 'boxfront': 'front', 'namedboxarts': 'front',
@@ -107,23 +114,52 @@ class ArtworkService:
         platform_name = str(getattr(game, "platform", "") or "").strip().casefold()
         own_names = {platform_name} - {"", "unknown"}
         if self._scopes is None:
-            recognized, names = {}, {}
+            recognized = {}
+            # Scope local files for every system, including systems that don't
+            # have RVDB rows. An identically named game on another console is
+            # never evidence for an automatic match.
+            from services.game_catalog.platforms import SYSTEMS, PLATFORMS, REPOSITORIES
+            from services.library.core_mapper import PLATFORM_ALIASES
+            from services.library.media_formats import SYSTEMS as MEDIA_SYSTEMS
+            from services.retroarch.system_index import FAMILIES
+
+            def register(key, *labels):
+                for label in labels:
+                    if normalized := _system_label(label):
+                        recognized.setdefault(normalized, set()).add(key)
+
+            for key, (title, _, _) in SYSTEMS.items():
+                register(key, key, title)
+            for rows in FAMILIES.values():
+                for title, _, key, *_ in rows:
+                    register(key, *title.split(' · '))
+            for mapping in (PLATFORMS, REPOSITORIES, PLATFORM_ALIASES):
+                for label, key in mapping.items():
+                    register(key, label)
+            for item in MEDIA_SYSTEMS.values():
+                register(item.platform, item.name, *item.aliases.split())
+            # A loaded RVDB can use an older ID for the same system. Its own
+            # aliases take precedence over the shipped directory spelling.
+            # Two owners in that database still mean an ambiguous folder.
+            database = {}
             for platform in (self.rvdb_resolver.platforms() if self.rvdb_resolver else ()):
-                for name in (platform.id, platform.name, *platform.aliases):
-                    recognized.setdefault(name.casefold(), set()).add(platform.id)
-                    names.setdefault(platform.id, set()).add(name.casefold())
-            self._scopes = recognized, names
-        recognized, names = self._scopes
-        own_names.update(names.get(platform_id, ()))
+                for label in (platform.id, platform.name, *platform.aliases):
+                    if normalized := _system_label(label):
+                        database.setdefault(normalized, set()).add(platform.id)
+            recognized.update(database)
+            self._scopes = recognized
         scoped, unscoped = [], []
         for path, role in entries:
             if not path.is_file() or path.is_symlink():
                 continue
             parts = {part.casefold() for part in path.relative_to(self.directory).parts[:-1]}
-            scopes = set().union(*(recognized.get(part, set()) for part in parts))
+            # A standalone local-folder lookup can have a display name but no
+            # system ID or resolver. Keep its exact-folder/ambiguity rules.
+            scopes = (set().union(*(self._scopes.get(_system_label(part), ()) for part in parts))
+                      if platform_id or self.rvdb_resolver else set())
             if scopes and (not platform_id or scopes != {platform_id}):
                 continue
-            if parts & own_names:
+            if scopes or parts & own_names:
                 scoped.append(Image(role, str(path)))
             else:
                 unscoped.append(Image(role, str(path)))
@@ -150,6 +186,15 @@ class ArtworkService:
             canonical = self.rvdb_resolver.service.game(game_id)
             if canonical and getattr(game, "rvdb_platform_id", "") in canonical.platforms:
                 title = canonical.name
+        if not title:
+            from services.library.import_files import arcade_release
+            from services.library.media_sets import media_for
+            arcade = arcade_release(game)
+            media = media_for(game)
+            if arcade:
+                title = arcade.box_title
+            elif media:
+                title = media.title
         if not title and self.card is not None:
             from services.library.game_variants import VariantClassifier
             variant = VariantClassifier.classify(rom)

@@ -23,10 +23,16 @@ class Topic:
 TOPICS = {
     'add': Topic('Add games', 'Start with a folder', (
         'Click Choose a game folder below. Pick the folder with your game files.',
-        'Wait for the scan to finish. Your games will appear in Game Library.',
-        'Put more games in the same folder later? Click Refresh Library in the Library.',
-    ), 'Your files stay where they are. RetroVault remembers the folder. Games are never downloaded.',
-        'Choose a game folder…', 'rom roms import files'),
+        'If you see Choose game versions, filter by region, language, dump quality or release type.',
+        'Check the versions you want and click Import. To add a skipped version, choose the folder again.',
+    ), 'Only checked results are added. Your files stay where they are. Games are never downloaded.',
+        'Choose a game folder…', 'rom roms import files region language dump hack fan mod release version'),
+    'disks': Topic('Discs, floppies & BIOS', 'Add the whole game together', (
+        'Choose Add games… and pick the folder containing all the parts. Leave the tracks and disks as they are.',
+        'Choose Files to check, select the game, then View required files… for missing tracks or system files (BIOS).',
+        'Press Play once. If the game asks for another disc, use Disc Control in the player’s Quick Menu.',
+    ), 'RetroVault groups numbered discs and sides. It never joins your files or downloads BIOS files.',
+        'Open Game Library', 'cd dvd m3u cue bin track bios firmware floppy disk discs multi disc change swap'),
     'play': Topic('Find and play', 'Pick a game to play', (
         'Open Game Library. Type a name in the search box or pick a system.',
         'Click the cover once to select it. Look for Play at the bottom.',
@@ -35,13 +41,19 @@ TOPICS = {
         'Open Game Library', 'start launch search version'),
     'setup': Topic('Game won’t start', 'Check what’s missing', (
         'Select the game in your Library. Look for a gold message by the Play button.',
-        'If RetroArch is missing, install it or choose the app in Settings.',
-        'A core is the plug-in that plays a system’s games. Follow the message for the missing core.',
-    ), 'For Managed Libretro, open Settings and choose Check availability. Opening Settings downloads nothing.',
+        'Look for the game’s system in Core Manager. Managed Libretro is the first choice on supported systems.',
+        'Press Play to get a missing core automatically if a verified download is available.',
+    ), 'A core is the plug-in that plays a system’s games. Play keeps the verified copy for next time.',
         'Open Settings', 'help error failed stopped setup missing emulator install'),
+    'cores': Topic('Core Manager', 'Play with Managed Libretro', (
+        'Choose a system in Core Manager. Pick Managed Libretro in the filters to see direct players.',
+        'Look for Selected. To change your choice, pick another available core for that system.',
+        'Press Play in Game Library. A missing core downloads once, then the game starts. Play again offline.',
+    ), 'Each player or core keeps separate saves. Browsing never installs a core.',
+        'Open Core Manager', 'core manager direct libretro play sega master system genesis'),
     'buttons': Topic('Controls', 'Play with Managed Libretro', (
-        'On NES and SNES, move with the arrows. Enter is Start and Shift is Select.',
-        'Z and X press B and A. On SNES, A and S press Y and X. Q and W press L and R.',
+        'Move with the arrows. On NES and SNES, Enter starts the game. Z and X press B and A.',
+        'On Genesis, A, Z and X are A, B and C. On Master System, Z and X are 1 and 2. Enter pauses.',
         'In the game, press F1 to see the keys or F2 to connect a supported controller.',
     ), 'These keys are for Managed Libretro. Other players can use different controls.',
         'Show controller settings', 'keyboard buttons shortcuts gamepad game pad joystick input'),
@@ -49,10 +61,10 @@ TOPICS = {
         'Use the game’s own Save option when it has one.',
         'In Managed Libretro press Esc, choose Exit game and wait for the Library.',
         'Play the same game edition with the same player. Choose Continue or Load inside the game.',
-    ), 'For a snapshot at any moment, see Save states. Managed Libretro and RetroArch keep separate saves.',
+    ), 'For a snapshot at any moment, see Save states. Each player keeps separate saves.',
         'Open Game Library', 'continue memory progress recover exit quit close'),
     'state': Topic('Save states', 'Save a moment and return to it', (
-        'In a managed NES or SNES game, press F6 or F7 to pick a slot from 0 to 99.',
+        'In a Managed Libretro game, press F6 or F7 to pick a slot from 0 to 99.',
         'Press F5 to save. It replaces anything already in that slot. Pick an empty slot to keep older saves.',
         'Press F8 to load the selected slot. You’ll go back to that moment and lose any unsaved progress.',
     ), 'Each session starts on slot 0. F6 goes back one slot. F7 goes forward. Watch the message on screen.',
@@ -63,28 +75,35 @@ TOPICS = {
         'Choose View games to open that part of your Library, or add a folder if it’s empty.',
     ), 'In my Library shows just the systems you’ve added. Some other entries are here for reference only.',
         'Browse systems', 'console family platform'),
+    'catalog': Topic('Browse the catalog', 'Find games beyond your own collection', (
+        'Open Game Library → Catalog. Choose Get game catalog if you need the game list.',
+        'Search or choose a system. In my Games shows your files. Saved covers shows pictures on this computer.',
+        'Choose Get cover to save one matching front. Auto covers only gets missing fronts as you browse this tab.',
+    ), 'You can browse offline. A title card means there’s no local cover. To play, add your game and a compatible core.',
+        'Open Catalog', 'browse catalogue game list cover image library search'),
     'covers': Topic('Covers and 3D boxes', 'Put pictures on your games', (
-        'In Artwork, choose one game, one system or the whole Library.',
-        'For a box you can turn, choose 3D box set. This asks for the front, back and spine.',
+        'In Artwork, choose a system or Entire Library to get one matching cover for each empty card.',
+        'For a box you can turn, select an individual game and choose 3D box set for its front, back and spine.',
         'Choose Find missing only when you want to download pictures. Open Game info and choose Artwork to see them.',
-    ), 'Pictures stay on this computer. Choose Save preferences to keep your card style. Automatic updates are optional.',
+    ), 'Automatic downloads only fill an empty card with one matching front cover. Your own pictures stay in place.',
         'Show artwork choices', 'art artwork box art boxart images photos gallery cards media refresh back'),
     'studio': Topic('Change one game’s look', 'Choose where the change applies', (
         'Select a game and choose Media. You can also open Media Studio from the Media page.',
         'Pick One game, One system or All systems. Check the file name if you have more than one copy.',
-        'Choose pictures, videos, frames, overlays or filters. Themes and sounds change the whole app.',
+        'For downloads choose Download media, pick a source, check systems and media types, then choose Download.',
     ), 'Save the choice you like. Turn on Show before play to see this window each time you play.',
-        'Open Media Studio', 'bezel frame overlay sound movie artwork shader effects studio before play'),
+        'Open Media Studio', 'bezel frame overlay sound movie artwork shader effects studio before play download libretro launchbox github emumovies'),
     'frame': Topic('Full screen and borders', 'Decorate the edges', (
         'In Media, choose Bezels. A bezel is a picture around the game.',
-        'Choose NES or SNES. Pick a style and preview it before applying.',
+        'In Media Studio, open Bezels → Download media → GitHub. Keep Only the selected game checked '
+        'for one title, or uncheck it to pick whole systems. Preview before saving.',
         'During managed play, F11 switches full screen on or off. F10 shows or hides the border.',
     ), 'Start in full screen is saved as soon as you check it. This affects the next managed game.',
         'Open Bezels', 'frames fullscreen overlays f10 f11 display'),
     'media': Topic('Themes, sounds and videos', 'Make RetroVault your own', (
         'Open Media → Media Packs. Search by name or choose Included to see what you already have.',
-        'Choose Themes for menu colors. Choose Artwork, Bezels, Overlays, Filters, Videos or Sounds for other changes.',
-        'For EmuMovies, choose a collection, sign in or open a local file, then select what to keep.',
+        'Choose Themes for menu colors. Look under Artwork, Bezels, Videos or Sounds for other changes.',
+        'For multiple systems use Media Studio → Download media. On EmuMovies, sign in once and confirm each pack.',
     ), 'You can browse packs offline. Some download sites require an account.',
         'Browse Media Packs', 'artwork music movies previews download packs colors emumovies login'),
     'lists': Topic('Make a playlist', 'Keep games together', (
@@ -152,7 +171,9 @@ class PlayGuide(QDialog):
         self.topics.setAccessibleName('Help topics')
         self.topics.setFixedWidth(225)
         self.topics.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        for key, topic in TOPICS.items():
+        self._topics = {key: topic for key, topic in TOPICS.items()
+                        if key != 'cores' or hasattr(parent, 'core_manager')}
+        for key, topic in self._topics.items():
             item = QListWidgetItem(topic.label)
             item.setData(Qt.ItemDataRole.UserRole, key)
             self.topics.addItem(item)
@@ -203,7 +224,7 @@ class PlayGuide(QDialog):
 
     def show_topic(self, key):
         self.search.clear()
-        self.topics.setCurrentRow(tuple(TOPICS).index(key))
+        self.topics.setCurrentRow(tuple(self._topics).index(key))
         self.search.setFocus()
         self.open()
         self.topics.scrollToItem(self.topics.currentItem())
@@ -211,7 +232,7 @@ class PlayGuide(QDialog):
     def _filter(self, query):
         words = query.casefold().split()
         hits = []
-        for row, (key, topic) in enumerate(TOPICS.items()):
+        for row, (key, topic) in enumerate(self._topics.items()):
             main = f'{topic.label} {topic.title} {topic.keywords}'.casefold()
             all_text = ' '.join((main, *topic.steps, topic.tip)).casefold()
             found = all(w in all_text for w in words)

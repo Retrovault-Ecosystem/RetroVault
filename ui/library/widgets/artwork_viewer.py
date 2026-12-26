@@ -220,7 +220,8 @@ class _Gallery:
         self.card.setVisible(bool(self.selected) and (not rotating or self.selected.role == 'front'))
         self.reset.setVisible(bool(getattr(self.game, 'artwork_choice', '')))
         if not self.selected:
-            self.caption.setText('No local picture yet. Add your own or choose which images to download.')
+            self.caption.setText(getattr(self.game, 'artwork_note', '') or
+                                 'No local picture yet. Add your own or choose which images to download.')
             self.hint.setText('RetroVault illustration')
             return
         self.view.choose(self.pictures, self.selected, rotating)

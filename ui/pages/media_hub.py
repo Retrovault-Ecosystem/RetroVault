@@ -2,11 +2,12 @@
 from dataclasses import dataclass
 
 from PyQt6.QtCore import Qt, QRect, QRectF, QSize, pyqtSignal
-from PyQt6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                              QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from services.media_paks import MOVIE_SYSTEMS
+from services.media_paks import CONSOLES, MOVIE_SYSTEMS, PICTURES, frame_data
+from services.presentation.system_bezels import NEO_GEO, SYSTEM_BEZELS
 from ui.pages.artwork import _combo
 from ui.pages.media_paks import _button, _label, _row
 
@@ -33,7 +34,7 @@ EXTRAS = (
     Offer('themes', 'Menu colors', 'Catppuccin',
           'Three extra color schemes for RetroVault. Preview before saving.', '#8bd7b2', 'palette'),
     Offer('frames', 'Game bezels', 'The Bezel Project',
-          'Find a border made for a particular NES or SNES game.', '#ff8e97', 'screen'),
+          'Find a border for a Nintendo or Sega game in your Library.', '#ff8e97', 'screen'),
     Offer('overlays', 'Console overlays', 'EmuMovies',
           'Bring a static PNG border into the Overlays tab.', '#77abff', 'layers'),
     Offer('intro', 'Theme videos', 'EmuMovies',
@@ -41,7 +42,7 @@ EXTRAS = (
     Offer('sounds', 'Menu sounds', 'ViRiX Dreamcore',
           'Four short sounds for switching pages. Game audio stays the same.', '#62d4d7', 'sound'),
     Offer('duimon', 'Console frames', 'Duimon',
-          'Day and night artwork for a classic NES or SNES screen.', '#9caffc', 'screen'),
+          'Nintendo and Sega console frames for Managed Libretro.', '#9caffc', 'screen'),
     Offer('orion', 'Game-themed frames', 'Orionsangel',
           'Browse borders and arcade scenes on the creator’s site.', '#f6bf7b', 'layers'),
     Offer('effect', 'Mega Bezel themes', 'Duimon',
@@ -80,9 +81,17 @@ def _drawing(p, symbol, accent, thumb):
         shape.closeSubpath()
         p.fillPath(shape, ink)
 
-    if symbol == 'console':
+    if symbol in ('console', 'cabinet'):
         # A few large pixels, so the center reads as a sample game, even at small sizes.
         box(-70, -39, 140, 78, shade, 4)
+        if symbol == 'cabinet':
+            # These presets draw the game over a solid black screen. Use the
+            # same paint order here and keep the sample inside both openings.
+            p.drawImage(QRect(-70, -39, 140, 78), thumb)
+            p.save()
+            p.setClipRect(QRect(-34, -32, 68, 51), Qt.ClipOperation.IntersectClip)
+            p.translate(0, -6)
+            p.scale(.8, .8)
         p.fillRect(-50, -36, 100, 72, accent.darker(315))
         p.fillRect(-41, 18, 82, 12, accent.darker(176))
         for x, y, w in ((-32, 5, 17), (-15, 11, 18), (8, 2, 22), (27, 12, 11)):
@@ -92,7 +101,9 @@ def _drawing(p, symbol, accent, thumb):
         p.fillRect(-19, -20, 9, 4, ink)
         p.setBrush(accent.lighter(128))
         p.drawEllipse(12, -21, 13, 13)
-        if thumb and not thumb.isNull():
+        if symbol == 'cabinet':
+            p.restore()
+        elif thumb and not thumb.isNull():
             p.drawImage(QRect(-70, -39, 140, 78), thumb)
     elif symbol == 'box':
         p.shear(0, -.14)
@@ -321,7 +332,7 @@ class PackShelf(QWidget):
     """Display all included packs and optional sources without network requests."""
     selected = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self, *, has_retroarch=True):
         super().__init__()
         self.cards = {}
         self.columns = 0
@@ -368,7 +379,32 @@ class PackShelf(QWidget):
         self.items.addWidget(self.empty)
         self.items.addStretch()
         body.addWidget(self.scroll, 1)
+        if not has_retroarch:
+            # Link to the actual managed preview. No installer, shader packs
+            # or per-player installation folders are needed for these images.
+            for key, title in CONSOLES.items():
+                try:
+                    data, _ = frame_data(key, 'classic')
+                except (ValueError, OSError):
+                    continue
+                name = 'Nintendo ' + title if title in ('NES', 'SNES') else title
+                self._add(Offer('local/' + key, name, 'Frame included', 'Preview the Classic bezel for ' + title + '.',
+                                _COLORS.get(name, '#8fbfe9'), 'console'), QImage.fromData(data).scaled(120, 68))
+        self.system_cards = set()
+        for key, bezel in SYSTEM_BEZELS.items():
+            try:
+                data, _ = frame_data(key, 'classic')
+            except (ValueError, OSError):
+                continue
+            card = 'local/' + key
+            self.system_cards.add(card)
+            color = '#ecbb69' if key == NEO_GEO else '#55d1e9'
+            self._add(Offer(card, bezel.label, 'System bezel', f'Preview the {bezel.design} border in System Bezels.',
+                            color, 'cabinet'), QImage.fromData(data).scaled(
+                                140, 79, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         for offer in EXTRAS:
+            if not has_retroarch and offer.key in ('overlays', 'effect'):
+                continue
             self._add(offer)
         self.filter.currentIndexChanged.connect(self.arrange)
         self.search.textChanged.connect(self.arrange)
@@ -383,7 +419,7 @@ class PackShelf(QWidget):
         grouped = {}
         for status in statuses:
             grouped.setdefault(system_title(status.asset), []).append(status)
-        active = set()
+        active = self.system_cards.copy()
         for name, group in grouped.items():
             key = 'local/' + name
             active.add(key)
@@ -584,7 +620,13 @@ def bind_workspace(hub):
         downloads.open_emumovies(group, game, platform=system, role=role)
 
     def open_pack(key):
-        if key.startswith('local/'):
+        if key in media.shelf.system_cards:
+            media.tabs.setCurrentWidget(media.bezels)
+            console, mode = media.bezels.console, media.bezels.mode
+            console.setCurrentIndex(console.findData(key[6:]))
+            mode.setCurrentIndex(mode.findData('classic'))
+            mode.setFocus()
+        elif key.startswith('local/'):
             media.show_included(system=key[6:])
         elif key in ('boxes', 'clips', 'intro', 'collection', 'overlays'):
             group = {'clips': 'Videos', 'intro': 'Themes', 'overlays': 'Overlays'}.get(key, 'Artwork')
@@ -597,7 +639,10 @@ def bind_workspace(hub):
             target.setFocus()
         elif key == 'duimon':
             media.tabs.setCurrentWidget(media.bezels)
-            mode = media.bezels.mode
+            console, mode = media.bezels.console, media.bezels.mode
+            if console.currentData() not in PICTURES:
+                platform = getattr(selected_game(), 'rvdb_platform_id', '')
+                console.setCurrentIndex(console.findData(platform if platform in PICTURES else next(iter(PICTURES))))
             mode.setCurrentIndex(mode.findData('day'))
             mode.setFocus()
         else:
@@ -638,15 +683,19 @@ def bind_workspace(hub):
     media.downloads_button.clicked.connect(get_media)
     media.themes.heading.addWidget(_button('More themes…', 'Review optional menu colors.',
                                            lambda: downloads.show_section('Themes')))
-    media.bezels.heading.addWidget(_button('Find a bezel…', 'Browse borders for your game.',
-                                           lambda: downloads.show_section('Bezels',
-                                               platform=media.bezels.console.currentData())))
+    find_bezel = _button('Find a bezel…', 'Browse borders for your game.',
+                         lambda: downloads.show_section('Bezels', platform=media.bezels.console.currentData()))
+    media.bezels.heading.addWidget(find_bezel)
+    media.bezels.console.currentIndexChanged.connect(
+        lambda: find_bezel.setVisible(media.bezels.console.currentData() not in SYSTEM_BEZELS))
     media.movies.heading.addWidget(_button('EmuMovies…', 'Choose gameplay or theme videos.',
                                            lambda: emumovies('Videos', system=media.movies.console.currentData(),
                                                               game=media.movies.game), True))
     media.creators.heading.addWidget(_button('EmuMovies…', 'Sign in privately or import your own files.',
-                                             lambda: emumovies('Overlays')))
+                                             lambda: emumovies('Overlays' if media.has_retroarch else 'Bezels')))
     pages = hub.owner.pages.pages
+    if not media.has_retroarch:
+        return
 
     def choose_folder():
         settings = pages['Settings']
